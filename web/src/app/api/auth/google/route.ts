@@ -55,10 +55,10 @@ export async function POST(req: Request) {
             }
         }
 
-        // Generate our own JWT session
+        // Generate our own JWT session (must match JWT_SECRET in src/lib/auth.ts)
         const token = jwt.sign(
             { userId: user.id, email: user.email, role: user.role },
-            process.env.JWT_SECRET || 'fallback_secret_key_development',
+            process.env.JWT_SECRET || "africab_super_secret_key_123",
             { expiresIn: '7d' }
         );
 

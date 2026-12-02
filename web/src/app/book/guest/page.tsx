@@ -86,9 +86,15 @@ interface RideStatus {
     fare?: number;
     originAddress?: string;
     destAddress?: string;
+    originLat?: number;
+    originLng?: number;
+    destLat?: number;
+    destLng?: number;
+    passengerName?: string;
     vehicleType?: string;
     rideCategory?: string;
     paymentMethod?: string;
+    stops?: any[];
     driverId?: string;
     driver?: {
         id?: string;
@@ -97,6 +103,10 @@ interface RideStatus {
         vehicleColor?: string;
         licensePlate?: string;
         rating?: number;
+        currentLat?: number;
+        currentLng?: number;
+        speed?: number;
+        heading?: number;
         user?: {
             name?: string;
             phone?: string;
@@ -108,6 +118,8 @@ function GuestBookingContent() {
     const searchParams = useSearchParams();
     const [step, setStep] = useState(searchParams.get("pickup") || searchParams.get("destination") ? 2 : 1);
     const [loading, setLoading] = useState(false);
+    const [isRestoringRide, setIsRestoringRide] = useState(false);
+    const [cancellingRide, setCancellingRide] = useState(false);
     const [phone, setPhone] = useState("");
     const [session, setSession] = useState<string | null>(null);
     const [trip, setTrip] = useState({
@@ -149,6 +161,10 @@ function GuestBookingContent() {
     const [shareModalOpen, setShareModalOpen] = useState(false);
     const [shareCopied, setShareCopied] = useState(false);
     const shareTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const stepRef = useRef<number>(step);
+    const driverRef = useRef<RideStatus | null>(driver);
+    useEffect(() => { stepRef.current = step; }, [step]);
+    useEffect(() => { driverRef.current = driver; }, [driver]);
 
     // Dynamic Fare Calculation
     const basePrices = {
@@ -178,6 +194,14 @@ function GuestBookingContent() {
                 lat: pos.coords.latitude,
                 lng: pos.coords.longitude
             };
+            // Do not overwrite active ride pickup coordinates/address after refresh restoration
+            if (isAuto && stepRef.current === 3) {
+                setCustomerPickupGps(coords);
+                setLocationStatus("granted");
+                setLocationLoading(false);
+                setLocationErrorMessage(null);
+                return;
+            }
             setUserCoordinates(coords);
             setCustomerPickupGps(coords);
             setLocationStatus("granted");
@@ -242,23 +266,73 @@ function GuestBookingContent() {
     // 1b. On mount: restore an active guest ride from localStorage so refresh keeps tracking screen
     useEffect(() => {
         if (typeof window === "undefined") return;
-        const storedRideId = localStorage.getItem("guest_active_ride_id");
+        let storedRideId: string | null = null;
+        try { storedRideId = localStorage.getItem("guest_active_ride_id"); } catch {}
         if (!storedRideId || rideId) return; // already in state
 
-        // Verify the ride is still active before restoring step 3
-        fetch(`/api/rides/${storedRideId}/public`)
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
-                if (data && data.id && !["CANCELLED", "COMPLETED"].includes(data.status || "")) {
-                    setRideId(data.id);
-                    setDriver(data);
+        setIsRestoringRide(true);
+
+        const applyRestoredRide = (data: RideStatus) => {
+            setRideId(data.id || storedRideId);
+            setDriver(data);
+            setStep(3);
+            setTrip(prev => ({
+                ...prev,
+                pickup: data.originAddress || prev.pickup,
+                destination: data.destAddress || prev.destination,
+                category: data.rideCategory || prev.category,
+                vehicleType: data.vehicleType || prev.vehicleType,
+                payment: data.paymentMethod || prev.payment,
+                name: data.passengerName || prev.name,
+            }));
+            if (data.originLat && data.originLng) {
+                setUserCoordinates({ lat: Number(data.originLat), lng: Number(data.originLng) });
+            }
+            if (data.destLat && data.destLng) {
+                setDestCoords({ lat: Number(data.destLat), lng: Number(data.destLng) });
+            }
+            if (data.driver?.currentLat && data.driver?.currentLng) {
+                setDriverLiveCoords({
+                    lat: Number(data.driver.currentLat),
+                    lng: Number(data.driver.currentLng),
+                    speed: data.driver.speed,
+                    heading: data.driver.heading,
+                });
+            }
+        };
+
+        fetch(`/api/rides/${storedRideId}/public?_t=${Date.now()}`, {
+            cache: "no-store",
+            headers: { "Cache-Control": "no-cache" }
+        })
+            .then(async res => {
+                if (res.status === 404) {
+                    try { localStorage.removeItem("guest_active_ride_id"); } catch {}
+                    return;
+                }
+                if (!res.ok) {
+                    // Keep storedRideId and enter step 3 so polling recovers after transient server error
+                    setRideId(storedRideId);
                     setStep(3);
+                    return;
+                }
+                const data = await res.json();
+                if (data && data.id && !["CANCELLED", "COMPLETED"].includes(data.status || "")) {
+                    applyRestoredRide(data);
                 } else {
-                    // Ride is gone — clean up
-                    localStorage.removeItem("guest_active_ride_id");
+                    try { localStorage.removeItem("guest_active_ride_id"); } catch {}
                 }
             })
-            .catch(() => { localStorage.removeItem("guest_active_ride_id"); });
+            .catch(() => {
+                // Transient network error on reload — preserve rideId and let step 3 polling recover
+                if (storedRideId) {
+                    setRideId(storedRideId);
+                    setStep(3);
+                }
+            })
+            .finally(() => {
+                setIsRestoringRide(false);
+            });
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -321,19 +395,46 @@ function GuestBookingContent() {
                     const { type, data } = parsed;
 
                     if (type === "LOCATION_UPDATED" && data) {
-                        if (driver?.driver?.id === data.driverId || driver?.driverId === data.driverId) {
+                        const currentDriver = driverRef.current;
+                        if (
+                            parsed.rideId === rideId ||
+                            data.activeRideId === rideId ||
+                            currentDriver?.driver?.id === data.driverId ||
+                            currentDriver?.driverId === data.driverId
+                        ) {
                             setDriverLiveCoords({
-                                lat: data.lat,
-                                lng: data.lng,
+                                lat: Number(data.lat),
+                                lng: Number(data.lng),
                                 speed: data.speed,
                                 heading: data.heading
                             });
                         }
                     }
 
+                    if (type === "DESTINATION_CHANGED" || type === "ROUTE_UPDATED") {
+                        if (data && (data.rideId === rideId || parsed.rideId === rideId)) {
+                            if (data.ride) {
+                                setDriver(data.ride);
+                            }
+                            if (data.newDestAddress) {
+                                setTrip(prev => ({ ...prev, destination: data.newDestAddress }));
+                            }
+                            if (data.newDestLat && data.newDestLng) {
+                                setDestCoords({ lat: Number(data.newDestLat), lng: Number(data.newDestLng) });
+                            }
+                        }
+                    }
+
                     if (["RIDE_ACCEPTED", "DRIVER_ARRIVED", "RIDE_UPDATED", "DRIVER_ASSIGNED", "RIDE_STARTED", "RIDE_CANCELLED", "RIDE_COMPLETED"].includes(type)) {
                         if (data && (data.id === rideId || parsed.rideId === rideId)) {
                             setDriver(data);
+                            if (data.originAddress || data.destAddress) {
+                                setTrip(prev => ({
+                                    ...prev,
+                                    pickup: data.originAddress || prev.pickup,
+                                    destination: data.destAddress || prev.destination,
+                                }));
+                            }
                             // Clear localStorage if ride is finished
                             if (data.status === "CANCELLED" || data.status === "COMPLETED") {
                                 try { localStorage.removeItem("guest_active_ride_id"); } catch {}
@@ -341,8 +442,8 @@ function GuestBookingContent() {
                             // Update live coords from driver location if present
                             if (data.driver?.currentLat && data.driver?.currentLng) {
                                 setDriverLiveCoords({
-                                    lat: data.driver.currentLat,
-                                    lng: data.driver.currentLng,
+                                    lat: Number(data.driver.currentLat),
+                                    lng: Number(data.driver.currentLng),
                                     speed: data.driver.speed,
                                     heading: data.driver.heading
                                 });
@@ -354,33 +455,63 @@ function GuestBookingContent() {
         } catch {}
 
         // 3-second polling fallback — hits the public endpoint (no auth required)
-        const pollInterval = setInterval(async () => {
+        const syncRideStatus = async () => {
             if (!rideId) return;
             try {
-                const res = await fetch(`/api/rides/${rideId}/public`);
+                const res = await fetch(`/api/rides/${rideId}/public?_t=${Date.now()}`, {
+                    cache: "no-store",
+                    headers: { "Cache-Control": "no-cache" }
+                });
+                if (res.status === 404) {
+                    try { localStorage.removeItem("guest_active_ride_id"); } catch {}
+                    return;
+                }
                 if (res.ok) {
                     const data = await res.json();
                     setDriver((prev: RideStatus | null) => {
-                        if (prev?.status !== data.status || (data.driver && !prev?.driver)) {
+                        if (
+                            !prev ||
+                            prev.status !== data.status ||
+                            prev.fare !== data.fare ||
+                            prev.destAddress !== data.destAddress ||
+                            prev.driver?.id !== data.driver?.id ||
+                            (data.stops?.length ?? 0) !== (prev.stops?.length ?? 0)
+                        ) {
                             return { ...prev, ...data };
                         }
                         return prev;
                     });
+                    if (data.originAddress || data.destAddress) {
+                        setTrip(prev => ({
+                            ...prev,
+                            pickup: data.originAddress || prev.pickup,
+                            destination: data.destAddress || prev.destination,
+                        }));
+                    }
+                    if (data.originLat && data.originLng) {
+                        setUserCoordinates({ lat: Number(data.originLat), lng: Number(data.originLng) });
+                    }
+                    if (data.destLat && data.destLng) {
+                        setDestCoords({ lat: Number(data.destLat), lng: Number(data.destLng) });
+                    }
                     // Clear persistence when ride is finished so next session starts fresh
                     if (data.status === "CANCELLED" || data.status === "COMPLETED") {
                         try { localStorage.removeItem("guest_active_ride_id"); } catch {}
                     }
                     if (data.driver?.currentLat && data.driver?.currentLng) {
                         setDriverLiveCoords({
-                            lat: data.driver.currentLat,
-                            lng: data.driver.currentLng,
+                            lat: Number(data.driver.currentLat),
+                            lng: Number(data.driver.currentLng),
                             speed: data.driver.speed,
                             heading: data.driver.heading
                         });
                     }
                 }
             } catch {}
-        }, 3000);
+        };
+
+        syncRideStatus();
+        const pollInterval = setInterval(syncRideStatus, 3000);
 
         return () => {
             if (eventSource) eventSource.close();
@@ -548,8 +679,16 @@ function GuestBookingContent() {
 
             {/* Main Content Area */}
             <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+                {isRestoringRide && step !== 3 && (
+                    <div className="max-w-md mx-auto my-12 bg-white border border-slate-200 rounded-3xl p-8 shadow-xl text-center space-y-3">
+                        <Loader2 className="animate-spin text-amber-500 mx-auto" size={28} />
+                        <p className="text-sm font-black text-slate-900">Restoring Your Active Ride…</p>
+                        <p className="text-xs text-slate-500">Syncing live dispatch status</p>
+                    </div>
+                )}
+
                 {/* Step 1: Customer Profile Initiation */}
-                {step === 1 && (
+                {!isRestoringRide && step === 1 && (
                     <div className="max-w-md mx-auto my-12 bg-white border border-slate-200 rounded-3xl p-8 shadow-xl space-y-6">
                         <div className="text-center space-y-2">
                             <div className="w-14 h-14 bg-amber-100 text-slate-950 rounded-2xl flex items-center justify-center mx-auto shadow-sm">
@@ -598,7 +737,7 @@ function GuestBookingContent() {
                 )}
 
                 {/* Step 2: Advanced Customer Route & Driver Selection Interface */}
-                {step === 2 && (
+                {!isRestoringRide && step === 2 && (
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                         {/* Left Column: Plan Your Journey */}
                         <div className="lg:col-span-6 space-y-6">
@@ -1180,7 +1319,7 @@ function GuestBookingContent() {
                             {/* Status Header with color-coded banners */}
                             <div className="border-b border-slate-100 pb-4 space-y-3">
                                 {/* REQUESTED / ASSIGNED / PENDING: Searching or waiting for driver to accept */}
-                                {(!driver?.status || driver?.status === "REQUESTED" || driver?.status === "ASSIGNED" || driver?.status === "PENDING") && !driver?.driver && (
+                                {(!driver?.status || driver?.status === "REQUESTED" || driver?.status === "ASSIGNED" || driver?.status === "PENDING") && !(driver?.driver && !driver?.status) && (
                                     <div className="flex items-center gap-3">
                                         <span className="relative flex h-3.5 w-3.5 shrink-0">
                                             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
@@ -1188,16 +1327,17 @@ function GuestBookingContent() {
                                         </span>
                                         <div>
                                             <span className="text-[10px] font-black uppercase tracking-wider text-amber-700 block">
-                                                {driver?.status === "ASSIGNED" ? "Driver Notified — Awaiting Acceptance" : "Connecting With Nearest Driver"}
+                                                {driver?.status === "ASSIGNED" || driver?.status === "PENDING" ? "Driver Notified — Awaiting Acceptance" : "Connecting With Nearest Driver"}
                                             </span>
                                             <p className="text-lg font-black text-slate-950">
-                                                {driver?.status === "ASSIGNED" ? "Your selected driver is reviewing the request…" : "Broadcasting to Monrovia Network..."}
+                                                {driver?.status === "ASSIGNED" || driver?.status === "PENDING" ? "Your assigned driver is reviewing the request…" : "Broadcasting to Monrovia Network..."}
                                             </p>
                                         </div>
                                     </div>
                                 )}
                                 {/* ACCEPTED / EN_ROUTE */}
-                                {(driver?.status === "ACCEPTED" || driver?.status === "EN_ROUTE" || (driver?.driver && !driver?.status)) && (                                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center gap-3">
+                                {(driver?.status === "ACCEPTED" || driver?.status === "EN_ROUTE" || (driver?.driver && !driver?.status)) && (
+                                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center gap-3">
                                         <span className="relative flex h-3.5 w-3.5 shrink-0">
                                             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                                             <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500" />
@@ -1228,6 +1368,26 @@ function GuestBookingContent() {
                                         </div>
                                     </div>
                                 )}
+                                {/* COMPLETED */}
+                                {driver?.status === "COMPLETED" && (
+                                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center gap-3">
+                                        <CheckCircle2 className="text-emerald-600 shrink-0" size={22} />
+                                        <div>
+                                            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 block">Trip Completed</span>
+                                            <p className="text-base font-black text-slate-950">Thank you for riding with AfriCab!</p>
+                                        </div>
+                                    </div>
+                                )}
+                                {/* CANCELLED */}
+                                {driver?.status === "CANCELLED" && (
+                                    <div className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex items-center gap-3">
+                                        <AlertCircle className="text-rose-600 shrink-0" size={22} />
+                                        <div>
+                                            <span className="text-[10px] font-black uppercase tracking-wider text-rose-700 block">Ride Cancelled</span>
+                                            <p className="text-base font-black text-slate-950">This ride request has been cancelled.</p>
+                                        </div>
+                                    </div>
+                                )}
                                 {/* Ride ID badge */}
                                 <div className="flex items-center justify-end">
                                     <span className="text-xs font-mono font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-xl border border-slate-200">
@@ -1243,25 +1403,37 @@ function GuestBookingContent() {
                                         center={
                                             driverLiveCoords
                                                 ? [driverLiveCoords.lat, driverLiveCoords.lng]
-                                                : [userCoordinates.lat, userCoordinates.lng]
+                                                : [Number(driver?.originLat) || userCoordinates.lat, Number(driver?.originLng) || userCoordinates.lng]
                                         }
                                         zoom={14}
                                         markers={[
                                             {
                                                 id: "pickup",
-                                                lat: userCoordinates.lat,
-                                                lng: userCoordinates.lng,
+                                                lat: Number(driver?.originLat) || userCoordinates.lat,
+                                                lng: Number(driver?.originLng) || userCoordinates.lng,
                                                 title: "Your Pickup",
-                                                subtitle: trip.pickup,
+                                                subtitle: driver?.originAddress || trip.pickup,
                                                 type: "PICKUP" as MapMarker["type"],
                                                 etaText: liveEta || undefined,
                                             } as MapMarker,
-                                            ...(destCoords ? [{
+                                            ...(driver?.stops && Array.isArray(driver.stops)
+                                                ? driver.stops.filter((st: any) => st.lat && st.lng).map((st: any, idx: number) => ({
+                                                    id: `stop_${st.id || idx}`,
+                                                    lat: Number(st.lat),
+                                                    lng: Number(st.lng),
+                                                    title: `Stop ${st.sequence || idx + 1}`,
+                                                    subtitle: st.address,
+                                                    type: "STOP" as MapMarker["type"],
+                                                    order: st.sequence || idx + 1,
+                                                    completed: st.status === "COMPLETED",
+                                                } as MapMarker))
+                                                : []),
+                                            ...((destCoords || (driver?.destLat && driver?.destLng)) ? [{
                                                 id: "destination",
-                                                lat: destCoords.lat,
-                                                lng: destCoords.lng,
+                                                lat: Number(driver?.destLat) || destCoords!.lat,
+                                                lng: Number(driver?.destLng) || destCoords!.lng,
                                                 title: "Destination",
-                                                subtitle: trip.destination,
+                                                subtitle: driver?.destAddress || trip.destination,
                                                 type: "DESTINATION" as MapMarker["type"]
                                             } as MapMarker] : []),
                                             ...(driverLiveCoords ? [{
@@ -1281,7 +1453,7 @@ function GuestBookingContent() {
                                                 ? [{
                                                     id: "driver-to-pickup",
                                                     origin: [driverLiveCoords.lat, driverLiveCoords.lng] as [number, number],
-                                                    destination: [userCoordinates.lat, userCoordinates.lng] as [number, number],
+                                                    destination: [Number(driver?.originLat) || userCoordinates.lat, Number(driver?.originLng) || userCoordinates.lng] as [number, number],
                                                     color: "#0f172a"
                                                 } as MapRoute]
                                                 : []
@@ -1352,11 +1524,11 @@ function GuestBookingContent() {
                                     <div className="space-y-3 flex-1">
                                         <div>
                                             <span className="text-[10px] uppercase font-black text-slate-400 block">Pickup Location</span>
-                                            <span className="text-xs font-bold text-slate-900">{trip.pickup}</span>
+                                            <span className="text-xs font-bold text-slate-900">{driver?.originAddress || trip.pickup}</span>
                                         </div>
                                         <div>
                                             <span className="text-[10px] uppercase font-black text-slate-400 block">Dropoff Destination</span>
-                                            <span className="text-xs font-bold text-slate-900">{trip.destination}</span>
+                                            <span className="text-xs font-bold text-slate-900">{driver?.destAddress || trip.destination}</span>
                                         </div>
                                     </div>
                                 </div>
@@ -1379,25 +1551,54 @@ function GuestBookingContent() {
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-3">
-                                    <button
-                                        type="button"
-                                        onClick={async () => {
-                                            if (confirm("Are you sure you want to cancel this ride request?")) {
-                                                await fetch("/api/rides/guest", {
-                                                    method: "PATCH",
-                                                    headers: { "Content-Type": "application/json" },
-                                                    body: JSON.stringify({ rideId, sessionId: session, status: "CANCELLED" })
-                                                });
+                                    {driver?.status === "CANCELLED" || driver?.status === "COMPLETED" ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
                                                 try { localStorage.removeItem("guest_active_ride_id"); } catch {}
                                                 setStep(2);
                                                 setRideId(null);
                                                 setDriver(null);
-                                            }
-                                        }}
-                                        className="py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-900 rounded-2xl font-black text-xs transition-colors text-center"
-                                    >
-                                        Cancel Ride
-                                    </button>
+                                            }}
+                                            className="py-3.5 bg-slate-950 hover:bg-slate-900 text-white rounded-2xl font-black text-xs transition-colors text-center cursor-pointer"
+                                        >
+                                            Book Another Ride
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            disabled={cancellingRide}
+                                            onClick={async () => {
+                                                if (!confirm("Are you sure you want to cancel this ride request?")) return;
+                                                setCancellingRide(true);
+                                                try {
+                                                    if (rideId && !rideId.startsWith("RC-")) {
+                                                        const res = await fetch("/api/rides/guest", {
+                                                            method: "PATCH",
+                                                            headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({ rideId, sessionId: session, status: "CANCELLED", reason: "Cancelled by guest customer" })
+                                                        });
+                                                        if (!res.ok && res.status !== 404) {
+                                                            const errData = await res.json().catch(() => ({}));
+                                                            alert(errData.error || "Unable to cancel ride right now. Please try again.");
+                                                            return;
+                                                        }
+                                                    }
+                                                    try { localStorage.removeItem("guest_active_ride_id"); } catch {}
+                                                    setStep(2);
+                                                    setRideId(null);
+                                                    setDriver(null);
+                                                } catch {
+                                                    alert("Network error while cancelling ride. Please try again.");
+                                                } finally {
+                                                    setCancellingRide(false);
+                                                }
+                                            }}
+                                            className="py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-900 rounded-2xl font-black text-xs transition-colors text-center cursor-pointer disabled:opacity-60"
+                                        >
+                                            {cancellingRide ? "Cancelling..." : "Cancel Ride"}
+                                        </button>
+                                    )}
 
                                     <button
                                         type="button"

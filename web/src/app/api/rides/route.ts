@@ -127,11 +127,15 @@ export async function POST(req: Request) {
             luggageAssistance
         } = body;
 
-        if ((!riderId && !guestPhone) || !originAddress || !destAddress) {
+        let finalRiderId = riderId || (user.role === "RIDER" ? user.userId : undefined);
+
+        if (!finalRiderId && !guestPhone) {
             return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
         }
 
-        let finalRiderId = riderId;
+        if (!originAddress || !destAddress) {
+            return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+        }
 
         if (!finalRiderId) {
             let guestUser = await prisma.user.findUnique({ where: { email: "guest@africab.com" } });
@@ -581,6 +585,7 @@ export async function PATCH(req: Request) {
                         user: { select: { id: true, name: true, phone: true, email: true } }
                     }
                 },
+                stops: { orderBy: { sequence: "asc" } },
             }
         });
 

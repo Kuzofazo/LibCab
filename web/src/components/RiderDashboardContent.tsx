@@ -60,12 +60,40 @@ function rideChanged(prev: any, next: any): boolean {
     return prev.id !== next.id ||
         prev.status !== next.status ||
         prev.paymentStatus !== next.paymentStatus ||
+        prev.paymentMethod !== next.paymentMethod ||
+        prev.paymentAwaitingPassenger !== next.paymentAwaitingPassenger ||
+        prev.cancelledAfterStart !== next.cancelledAfterStart ||
         prev.driverId !== next.driverId ||
+        prev.destAddress !== next.destAddress ||
+        prev.fare !== next.fare ||
         prev.sosAlert !== next.sosAlert ||
+        (prev.stops?.length ?? 0) !== (next.stops?.length ?? 0) ||
         (prev.driver?.currentLat !== next.driver?.currentLat) ||
         (prev.driver?.currentLng !== next.driver?.currentLng) ||
         (prev.driver?.speed !== next.driver?.speed) ||
         (prev.driver?.heading !== next.driver?.heading);
+}
+
+const DISMISSED_RECEIPTS_KEY = "africab_dismissed_receipts";
+
+function isReceiptDismissed(rideId: string): boolean {
+    try {
+        const raw = localStorage.getItem(DISMISSED_RECEIPTS_KEY);
+        if (!raw) return false;
+        const list = JSON.parse(raw);
+        return Array.isArray(list) && list.includes(rideId);
+    } catch {
+        return false;
+    }
+}
+
+function markReceiptDismissed(rideId: string): void {
+    try {
+        const raw = localStorage.getItem(DISMISSED_RECEIPTS_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        const next = Array.isArray(list) ? Array.from(new Set([...list, rideId])).slice(-20) : [rideId];
+        localStorage.setItem(DISMISSED_RECEIPTS_KEY, JSON.stringify(next));
+    } catch {}
 }
 
 function getDistanceAndEta(lat1?: number, lng1?: number, lat2?: number, lng2?: number) {
@@ -196,7 +224,10 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
     });
 
     const prevRideRef = React.useRef<any>(undefined);
+    const activeRideRef = React.useRef<any>(null);
     const { locationProvider } = useMapProvider();
+
+    const [cancellingRide, setCancellingRide] = useState(false);
 
     const userCoordinatesRef = React.useRef(userCoordinates);
     const activeRideIdRef = React.useRef<string | undefined>(undefined);
@@ -211,7 +242,10 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
 
     useEffect(() => { liveDriverPosRef.current = liveDriverPos; }, [liveDriverPos]);
     useEffect(() => { userCoordinatesRef.current = userCoordinates; }, [userCoordinates]);
-    useEffect(() => { activeRideIdRef.current = activeRide?.id; }, [activeRide?.id]);
+    useEffect(() => {
+        activeRideIdRef.current = activeRide?.id;
+        activeRideRef.current = activeRide;
+    }, [activeRide]);
     useEffect(() => { userIdRef.current = user?.id; }, [user?.id]);
 
     // 1. High-Accuracy Customer GPS Acquisition & Permission Handling
@@ -393,15 +427,17 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                 setActiveRide((prev: any) => prev ? ({ ...prev, paymentAwaitingPassenger: true, fare: data.fare || prev.fare }) : prev);
                             }
                         } else if (type === "PAYMENT_CONFIRMED") {
-                            const myId = userIdRef.current;
                             const myRideId = activeRideIdRef.current;
                             if (data && (data.rideId === myRideId || eventRideId === myRideId)) {
                                 setShowPaymentModal(false);
                                 if (data.isCancellation) {
+                                    prevRideRef.current = null;
                                     setActiveRide(null);
                                     setLiveDriverPos(null);
+                                    try { localStorage.removeItem("africab_active_ride_id"); } catch { }
                                     fetchRides();
                                 } else if (data.ride) {
+                                    prevRideRef.current = data.ride;
                                     setActiveRide(data.ride);
                                 }
                             }
@@ -409,6 +445,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                             const myRideId = activeRideIdRef.current;
                             if (data && (data.rideId === myRideId || eventRideId === myRideId)) {
                                 if (data.ride) {
+                                    prevRideRef.current = data.ride;
                                     setActiveRide(data.ride);
                                 } else if (data.newDestAddress) {
                                     setActiveRide((prev: any) => prev ? ({
@@ -441,6 +478,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                     try { localStorage.removeItem("africab_active_ride_id"); } catch { }
                                     fetchRides();
                                 } else {
+                                    prevRideRef.current = data;
                                     setActiveRide(data);
                                     // Seed liveDriverPos from ride data when ride state changes
                                     if (data.driver?.currentLat && data.driver?.currentLng) {
@@ -578,64 +616,169 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
         Business: "15 min"
     };
 
-    const fetchRides = useCallback(async () => {
+    const restoreFromPublicRide = useCallback(async (storedRideId: string) => {
         try {
-            const token = localStorage.getItem("token");
+            const pubRes = await fetch(`/api/rides/${storedRideId}/public?_t=${Date.now()}`, {
+                cache: "no-store",
+                headers: { "Cache-Control": "no-cache" }
+            });
+
+            if (pubRes.status === 404) {
+                try { localStorage.removeItem("africab_active_ride_id"); } catch { }
+                if (prevRideRef.current) {
+                    prevRideRef.current = null;
+                    setActiveRide(null);
+                    setLiveDriverPos(null);
+                }
+                return;
+            }
+
+            if (!pubRes.ok) {
+                // Transient error — keep stored ride ID so next poll retries
+                return;
+            }
+
+            const pubRide = await pubRes.json();
+            if (!pubRide || !pubRide.id) return;
+
+            if (pubRide.status === "CANCELLED" || (pubRide.status === "COMPLETED" && isReceiptDismissed(pubRide.id))) {
+                try { localStorage.removeItem("africab_active_ride_id"); } catch { }
+                if (prevRideRef.current) {
+                    prevRideRef.current = null;
+                    setActiveRide(null);
+                    setLiveDriverPos(null);
+                }
+                return;
+            }
+
+            if (pubRide.status === "COMPLETED" && (!activeRideRef.current || activeRideRef.current.status !== "COMPLETED")) {
+                setRatingSubmitted(false);
+            }
+
+            if (rideChanged(prevRideRef.current, pubRide)) {
+                prevRideRef.current = pubRide;
+                setActiveRide(pubRide);
+                if (pubRide.driver?.currentLat && pubRide.driver?.currentLng) {
+                    setLiveDriverPos({
+                        lat: Number(pubRide.driver.currentLat),
+                        lng: Number(pubRide.driver.currentLng),
+                        heading: Number(pubRide.driver.heading ?? 0),
+                        speed: Number(pubRide.driver.speed ?? 0),
+                    });
+                }
+            }
+        } catch {
+            // Network hiccup — keep stored ride ID
+        }
+    }, []);
+
+    const fetchRides = useCallback(async () => {
+        const storedRideId = (() => {
+            try { return typeof window !== "undefined" ? localStorage.getItem("africab_active_ride_id") : null; } catch { return null; }
+        })();
+
+        try {
+            const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+            if (!token) {
+                if (storedRideId) await restoreFromPublicRide(storedRideId);
+                return;
+            }
+
             const res = await fetch(`/api/rides?_t=${Date.now()}`, {
                 cache: "no-store",
                 headers: {
                     "Cache-Control": "no-cache",
                     "Pragma": "no-cache",
-                    ...(token ? { "Authorization": `Bearer ${token}` } : {})
+                    "Authorization": `Bearer ${token}`
                 }
             });
+
+            if (!res.ok) {
+                // e.g. 401 (expired/invalid token) or transient 5xx: preserve stored active ride via public lookup
+                if (storedRideId) {
+                    await restoreFromPublicRide(storedRideId);
+                }
+                return;
+            }
+
             const data = await res.json();
             if (Array.isArray(data)) {
-                // Include ASSIGNED and PENDING so customer-selected driver rides survive refresh
-                const ACTIVE_STATUSES = ["PENDING", "ASSIGNED", "REQUESTED", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "COMPLETED"];
+                // Include ASSIGNED, PENDING, and AWAITING_CONFIRMATION so rides survive refresh
+                const ACTIVE_STATUSES = ["PENDING", "ASSIGNED", "REQUESTED", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "AWAITING_CONFIRMATION", "COMPLETED"];
                 const myActive = data.find(r =>
                     ACTIVE_STATUSES.includes(r.status) &&
                     !r.isArchived &&
-                    // Scope to this rider's own rides (belt-and-suspenders guard)
-                    (r.riderId === user?.id || r.rider?.id === user?.id)
+                    !(r.status === "COMPLETED" && isReceiptDismissed(r.id)) &&
+                    // Scope to this rider's own rides or stored active ride
+                    (r.riderId === user?.id || r.rider?.id === user?.id || (storedRideId && r.id === storedRideId))
                 );
 
                 if (myActive) {
                     // Persist active ride ID so page refresh can restore it
                     try { localStorage.setItem("africab_active_ride_id", myActive.id); } catch { }
-                } else {
-                    // If nothing active, clear the stored key (ride completed / truly gone)
-                    try { localStorage.removeItem("africab_active_ride_id"); } catch { }
-                }
 
-                if (myActive && myActive.status === "COMPLETED" && (!activeRide || activeRide.status !== "COMPLETED")) {
-                    setRatingSubmitted(false);
-                }
-
-                if (rideChanged(prevRideRef.current, myActive)) {
-                    prevRideRef.current = myActive;
-                    setActiveRide(myActive);
-                    // Seed live driver position when ride is freshly loaded or updated
-                    if (myActive?.driver?.currentLat && myActive?.driver?.currentLng) {
-                        setLiveDriverPos({
-                            lat: Number(myActive.driver.currentLat),
-                            lng: Number(myActive.driver.currentLng),
-                            heading: Number(myActive.driver.heading ?? 0),
-                            speed: Number(myActive.driver.speed ?? 0),
-                        });
+                    if (myActive.status === "COMPLETED" && (!activeRideRef.current || activeRideRef.current.status !== "COMPLETED")) {
+                        setRatingSubmitted(false);
                     }
-                    if (!myActive) setLiveDriverPos(null);
+
+                    if (rideChanged(prevRideRef.current, myActive)) {
+                        prevRideRef.current = myActive;
+                        setActiveRide(myActive);
+                        if (myActive.driver?.currentLat && myActive.driver?.currentLng) {
+                            setLiveDriverPos({
+                                lat: Number(myActive.driver.currentLat),
+                                lng: Number(myActive.driver.currentLng),
+                                heading: Number(myActive.driver.heading ?? 0),
+                                speed: Number(myActive.driver.speed ?? 0),
+                            });
+                        }
+                    }
+                    return;
+                }
+
+                // Check if storedRideId is explicitly finished/cancelled in the user's fetched rides
+                if (storedRideId) {
+                    const knownTerminal = data.find(r =>
+                        r.id === storedRideId &&
+                        (r.status === "CANCELLED" || r.isArchived || (r.status === "COMPLETED" && isReceiptDismissed(r.id)))
+                    );
+                    if (knownTerminal) {
+                        try { localStorage.removeItem("africab_active_ride_id"); } catch { }
+                    } else {
+                        // Might be a guest-fallback ride not scoped under riderId; verify via public endpoint before clearing
+                        await restoreFromPublicRide(storedRideId);
+                        return;
+                    }
+                }
+
+                if (rideChanged(prevRideRef.current, undefined)) {
+                    prevRideRef.current = undefined;
+                    setActiveRide(null);
+                    setLiveDriverPos(null);
                 }
             }
         } catch (error) {
             console.error("Failed to fetch rides", error);
+            if (storedRideId) {
+                await restoreFromPublicRide(storedRideId);
+            }
         }
-    }, [activeRide, user?.id]);
+    }, [user?.id, restoreFromPublicRide]);
+
+    // Immediately restore active ride from localStorage on mount so refresh never flashes away
+    useEffect(() => {
+        try {
+            const storedId = localStorage.getItem("africab_active_ride_id");
+            if (storedId && !activeRideRef.current) {
+                restoreFromPublicRide(storedId);
+            }
+        } catch {}
+    }, [restoreFromPublicRide]);
 
     useEffect(() => {
         if (user) {
             fetchRides();
-            const pollMs = activeRide && ["REQUESTED", "ASSIGNED", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeRide.status) ? 3000 : 8000;
+            const pollMs = activeRide && ["PENDING", "REQUESTED", "ASSIGNED", "AWAITING_CONFIRMATION", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeRide.status) ? 3000 : 8000;
             const interval = setInterval(() => fetchRides(), pollMs);
             return () => clearInterval(interval);
         }
@@ -865,11 +1008,12 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
 
             if (res.ok) {
                 const newRide = await res.json();
+                prevRideRef.current = newRide;
                 setActiveRide(newRide);
                 // Persist so page refresh doesn't lose the active ride
                 try { if (newRide?.id) localStorage.setItem("africab_active_ride_id", newRide.id); } catch { }
             } else {
-                const error = await res.json();
+                const error = await res.json().catch(() => ({}));
                 try {
                     const guestRes = await fetch("/api/rides/guest", {
                         method: "POST",
@@ -892,6 +1036,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                     });
                     if (guestRes.ok) {
                         const guestRide = await guestRes.json();
+                        prevRideRef.current = guestRide;
                         setActiveRide(guestRide);
                         try { if (guestRide?.id) localStorage.setItem("africab_active_ride_id", guestRide.id); } catch { }
                         return;
@@ -907,67 +1052,100 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
     };
 
     const handleCancelRide = async () => {
-        if (!activeRide) return;
+        if (!activeRide || cancellingRide) return;
         const isInProgress = activeRide.status === "IN_PROGRESS" || Boolean(activeRide.startedAt);
         const confirmMsg = isInProgress
             ? "Cancel ride in progress? A cancellation fee for distance travelled will apply and require settlement."
             : "Are you sure you want to cancel this ride?";
         if (!confirm(confirmMsg)) return;
 
+        setCancellingRide(true);
+        const reason = isInProgress ? "Cancelled mid-trip by customer" : "Cancelled by customer";
+
+        const clearCancelledState = () => {
+            setActiveRide(null);
+            setLiveDriverPos(null);
+            prevRideRef.current = null;
+            try { localStorage.removeItem("africab_active_ride_id"); } catch { }
+            fetchRides();
+        };
+
         try {
             const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-            const res = await fetch(`/api/rides/${activeRide.id}/cancel`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    ...(token ? { "Authorization": `Bearer ${token}` } : {})
-                },
+            if (token) {
+                const res = await fetch(`/api/rides/${activeRide.id}/cancel`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        reason,
+                        cancelledBy: "RIDER"
+                    })
+                });
+
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.requiresPayment) {
+                        setPaymentModalFare(data.cancellationFare);
+                        setPaymentModalMode("CANCELLATION_AFTER_START");
+                        setPaymentModalReason("Trip cancelled mid-journey");
+                        setShowPaymentModal(true);
+                        if (data.ride) {
+                            prevRideRef.current = data.ride;
+                            setActiveRide(data.ride);
+                        }
+                    } else {
+                        clearCancelledState();
+                    }
+                    return;
+                }
+
+                // Fallback to PATCH /api/rides when still authenticated
+                if (res.status !== 401) {
+                    const patchRes = await fetch("/api/rides", {
+                        method: "PATCH",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "Authorization": `Bearer ${token}`
+                        },
+                        body: JSON.stringify({
+                            id: activeRide.id,
+                            status: "CANCELLED",
+                            cancelledBy: "RIDER",
+                            reason
+                        })
+                    });
+                    if (patchRes.ok) {
+                        clearCancelledState();
+                        return;
+                    }
+                }
+            }
+
+            // Fallback to guest cancel endpoint if token was missing/expired or ride used guest fallback
+            const guestCancelRes = await fetch("/api/rides/guest", {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                    reason: isInProgress ? "Cancelled mid-trip by customer" : "Cancelled by customer",
-                    cancelledBy: "RIDER"
+                    rideId: activeRide.id,
+                    status: "CANCELLED",
+                    reason
                 })
             });
 
-            if (res.ok) {
-                const data = await res.json();
-                if (data.requiresPayment) {
-                    setPaymentModalFare(data.cancellationFare);
-                    setPaymentModalMode("CANCELLATION_AFTER_START");
-                    setPaymentModalReason("Trip cancelled mid-journey");
-                    setShowPaymentModal(true);
-                    if (data.ride) setActiveRide(data.ride);
-                } else {
-                    setActiveRide(null);
-                    setLiveDriverPos(null);
-                    prevRideRef.current = null;
-                    try { localStorage.removeItem("africab_active_ride_id"); } catch { }
-                    fetchRides();
-                }
+            if (guestCancelRes.ok || guestCancelRes.status === 404) {
+                clearCancelledState();
             } else {
-                // Fallback to PATCH /api/rides
-                const patchRes = await fetch("/api/rides", {
-                    method: "PATCH",
-                    headers: {
-                        "Content-Type": "application/json",
-                        ...(token ? { "Authorization": `Bearer ${token}` } : {})
-                    },
-                    body: JSON.stringify({
-                        id: activeRide.id,
-                        status: "CANCELLED",
-                        cancelledBy: "RIDER",
-                        reason: "Cancelled by customer"
-                    })
-                });
-                if (patchRes.ok) {
-                    setActiveRide(null);
-                    setLiveDriverPos(null);
-                    prevRideRef.current = null;
-                    try { localStorage.removeItem("africab_active_ride_id"); } catch { }
-                    fetchRides();
-                }
+                const errData = await guestCancelRes.json().catch(() => ({}));
+                alert(errData.error || "Unable to cancel this ride right now. Please try again.");
             }
         } catch (e) {
             console.error("Cancel ride error", e);
+            alert("Network error while cancelling ride. Please try again.");
+        } finally {
+            setCancellingRide(false);
         }
     };
 
@@ -1223,13 +1401,25 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                     {activeRide && activeRide.status === "COMPLETED" && (
                         <div
                             className="fixed inset-0 z-[300] bg-slate-900/70 backdrop-blur-sm overflow-y-auto flex"
-                            onClick={(e) => { if (e.target === e.currentTarget) setActiveRide(null); }}
+                            onClick={(e) => {
+                                if (e.target === e.currentTarget) {
+                                    markReceiptDismissed(activeRide.id);
+                                    try { localStorage.removeItem("africab_active_ride_id"); } catch {}
+                                    prevRideRef.current = null;
+                                    setActiveRide(null);
+                                }
+                            }}
                         >
                             <div className="w-full max-w-xl mx-auto my-6 px-4">
                                 <RideReceipt
                                     ride={activeRide}
                                     role="CUSTOMER"
-                                    onClose={() => setActiveRide(null)}
+                                    onClose={() => {
+                                        markReceiptDismissed(activeRide.id);
+                                        try { localStorage.removeItem("africab_active_ride_id"); } catch {}
+                                        prevRideRef.current = null;
+                                        setActiveRide(null);
+                                    }}
                                     onSubmitRating={handleSubmitRating}
                                     ratingSubmitted={ratingSubmitted}
                                     onReportLostItem={(r) => {
@@ -1247,8 +1437,8 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                             {/* Top Drag Handle */}
                             <div className="w-12 h-1.5 bg-slate-200 rounded-full mx-auto -mt-2" />
 
-                            {/* REQUESTED: Searching for Driver */}
-                            {activeRide.status === "REQUESTED" && (
+                            {/* REQUESTED / AWAITING_CONFIRMATION: Searching for Driver */}
+                            {(activeRide.status === "REQUESTED" || activeRide.status === "AWAITING_CONFIRMATION") && (
                                 <div className="flex flex-col items-center justify-center text-center space-y-4 py-6">
                                     <div className="relative">
                                         <div className="w-20 h-20 rounded-full bg-amber-50 border-4 border-amber-400 flex items-center justify-center">
@@ -1260,7 +1450,9 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                         </span>
                                     </div>
                                     <div>
-                                        <h2 className="text-xl font-black text-slate-950 tracking-tight">Searching for Your Driver</h2>
+                                        <h2 className="text-xl font-black text-slate-950 tracking-tight">
+                                            {activeRide.status === "AWAITING_CONFIRMATION" ? "Dispatch Reviewing Fare & Driver" : "Searching for Your Driver"}
+                                        </h2>
                                         <p className="text-sm text-slate-500 font-medium mt-1">Broadcasting to the AfriCab network…</p>
                                     </div>
                                     <div className="w-full bg-slate-50 border border-slate-100 rounded-2xl p-4 text-left space-y-2">
@@ -1275,10 +1467,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                     </div>
                                     <button
                                         type="button"
+                                        disabled={cancellingRide}
                                         onClick={handleCancelRide}
-                                        className="w-full py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer"
+                                        className="w-full py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
                                     >
-                                        <X size={15} /> Cancel Request
+                                        <X size={15} /> {cancellingRide ? "Cancelling..." : "Cancel Request"}
                                     </button>
                                 </div>
                             )}
@@ -1325,10 +1518,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                     </div>
                                     <button
                                         type="button"
+                                        disabled={cancellingRide}
                                         onClick={handleCancelRide}
-                                        className="w-full py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer"
+                                        className="w-full py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
                                     >
-                                        <X size={15} /> Cancel Request
+                                        <X size={15} /> {cancellingRide ? "Cancelling..." : "Cancel Request"}
                                     </button>
                                 </div>
                             )}
@@ -1657,22 +1851,24 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
 
                             {/* Bottom Dual Action Buttons */}
                             <div className="flex gap-3 pt-1">
-                                {activeRide.status === "REQUESTED" || activeRide.status === "ACCEPTED" || activeRide.status === "EN_ROUTE" || activeRide.status === "ARRIVED" ? (
+                                {["PENDING", "ASSIGNED", "REQUESTED", "AWAITING_CONFIRMATION", "ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(activeRide.status) ? (
                                     <button
                                         type="button"
+                                        disabled={cancellingRide}
                                         onClick={handleCancelRide}
-                                        className="flex-1 py-4 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-900 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                        className="flex-1 py-4 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-900 rounded-2xl font-black text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                                     >
-                                        <X size={16} /> Cancel ride
+                                        <X size={16} /> {cancellingRide ? "Cancelling..." : "Cancel ride"}
                                     </button>
                                 ) : activeRide.status === "IN_PROGRESS" ? (
                                     <>
                                         <button
                                             type="button"
+                                            disabled={cancellingRide}
                                             onClick={handleCancelRide}
-                                            className="flex-1 py-4 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                            className="flex-1 py-4 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-2xl font-black text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                                         >
-                                            <X size={14} /> End &amp; Cancel Mid-Trip
+                                            <X size={14} /> {cancellingRide ? "Cancelling..." : "End & Cancel Mid-Trip"}
                                         </button>
                                         <button
                                             type="button"
@@ -1689,7 +1885,10 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                 ) : (
                                     <button
                                         type="button"
-                                        onClick={() => setActiveRide(null)}
+                                        onClick={() => {
+                                            prevRideRef.current = null;
+                                            setActiveRide(null);
+                                        }}
                                         className="flex-1 py-4 bg-slate-950 hover:bg-slate-900 text-white rounded-2xl font-black text-sm shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                                     >
                                         <Plus size={16} /> New request
@@ -2379,11 +2578,13 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                 onPaymentSuccess={(updatedRide) => {
                     setShowPaymentModal(false);
                     if (paymentModalMode === "CANCELLATION_AFTER_START") {
+                        prevRideRef.current = null;
                         setActiveRide(null);
                         setLiveDriverPos(null);
                         try { localStorage.removeItem("africab_active_ride_id"); } catch {}
                         fetchRides();
                     } else {
+                        prevRideRef.current = updatedRide;
                         setActiveRide(updatedRide);
                     }
                 }}
@@ -2396,6 +2597,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                 onClose={() => setShowChangeDestModal(false)}
                 ride={activeRide}
                 onSuccess={(updatedRide) => {
+                    prevRideRef.current = updatedRide;
                     setActiveRide(updatedRide);
                 }}
             />

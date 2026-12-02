@@ -235,7 +235,7 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
     try {
         const body = await req.json();
-        const { rideId, sessionId, status } = body;
+        const { rideId, sessionId, status, reason } = body;
 
         if (!rideId || !status) {
             return NextResponse.json({ error: "Missing parameters" }, { status: 400 });
@@ -247,19 +247,91 @@ export async function PATCH(req: Request) {
         }
 
         const validRide = await prisma.ride.findUnique({
-            where: { id: rideId }
+            where: { id: rideId },
+            include: {
+                rider: { select: { id: true, email: true, name: true, phone: true } },
+            }
         });
 
         if (!validRide) {
             return NextResponse.json({ error: "Ride not found" }, { status: 404 });
         }
 
+        // Scope unauthenticated updates to guest-created rides only
+        const isGuestRide =
+            validRide.rider?.email === "guest@africab.com" ||
+            Boolean(validRide.guestPhone) ||
+            !validRide.riderId;
+        if (!isGuestRide) {
+            return NextResponse.json({ error: "Unauthorized to modify authenticated ride without session" }, { status: 401 });
+        }
+
+        if (status === "CANCELLED") {
+            if (validRide.status === "COMPLETED") {
+                return NextResponse.json({ error: "Cannot cancel a ride that has already been completed." }, { status: 400 });
+            }
+            if (validRide.status === "CANCELLED") {
+                return NextResponse.json(validRide);
+            }
+
+            if (validRide.depositDeducted && validRide.driverId) {
+                try {
+                    const { refundRideDeposit } = await import("@/lib/walletService");
+                    await refundRideDeposit(rideId, `Refund: Guest customer cancelled trip (${reason || "Customer cancelled"})`);
+                } catch (refundErr) {
+                    console.error("Refund on guest ride cancellation error:", refundErr);
+                }
+            }
+        }
+
         const updatedRide = await prisma.ride.update({
             where: { id: rideId },
-            data: { status }
+            data: {
+                status,
+                ...(status === "CANCELLED" ? {
+                    notes: validRide.notes
+                        ? `${validRide.notes} · [Guest cancelled: ${reason || "Cancelled by customer"}]`
+                        : `[Guest cancelled: ${reason || "Cancelled by customer"}]`,
+                } : {})
+            },
+            include: {
+                rider: { select: { id: true, name: true, phone: true, email: true } },
+                driver: {
+                    include: {
+                        user: { select: { id: true, name: true, phone: true, email: true } }
+                    }
+                }
+            }
         });
 
+        if (status === "CANCELLED") {
+            await prisma.rideOffer?.updateMany?.({
+                where: { rideId, status: "PENDING" },
+                data: { status: "EXPIRED", respondedAt: new Date() },
+            })?.catch?.(() => {});
+        }
+
         try {
+            const { memoryCache } = await import("@/lib/cache");
+            memoryCache.delete(`ride_details_${rideId}`);
+        } catch {}
+
+        try {
+            if (status === "CANCELLED") {
+                rideStreamManager.publish({
+                    type: "RIDE_CANCELLED",
+                    rideId: updatedRide.id,
+                    driverId: updatedRide.driverId || undefined,
+                    data: {
+                        ...updatedRide,
+                        cancelledBy: "RIDER",
+                        reason: reason || "Cancelled by guest customer",
+                        message: `Guest passenger ${validRide.guestName || "Customer"} cancelled ride #${validRide.bookingReference || rideId.slice(-6).toUpperCase()}.`
+                    },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
             rideStreamManager.publish({
                 type: "RIDE_UPDATED",
                 rideId: updatedRide.id,
@@ -284,7 +356,7 @@ export async function PATCH(req: Request) {
                 await prisma.dispatcherLog.create({
                     data: {
                         action: "CUSTOMER_CANCELLED",
-                        details: JSON.stringify({ rideId, guestName: validRide.guestName })
+                        details: JSON.stringify({ rideId, guestName: validRide.guestName, sessionId: sessionId || undefined })
                     }
                 });
             } catch {}

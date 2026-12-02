@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 
-// Public unauthenticated endpoint for "Share My Ride" tracking
+export const dynamic = "force-dynamic";
+
+// Public unauthenticated endpoint for "Share My Ride" tracking and active ride refresh restoration
 export async function GET(
     req: Request,
     { params }: { params: Promise<{ id: string }> }
@@ -16,7 +18,14 @@ export async function GET(
             where: { id },
             select: {
                 id: true,
+                bookingReference: true,
                 status: true,
+                paymentStatus: true,
+                paymentMethod: true,
+                paymentAwaitingPassenger: true,
+                cancelledAfterStart: true,
+                cancellationFare: true,
+                isSharingActive: true,
                 originAddress: true,
                 destAddress: true,
                 originLat: true,
@@ -30,6 +39,17 @@ export async function GET(
                 startedAt: true,
                 completedAt: true,
                 sosAlert: true,
+                stops: {
+                    select: {
+                        id: true,
+                        sequence: true,
+                        address: true,
+                        lat: true,
+                        lng: true,
+                        status: true,
+                    },
+                    orderBy: { sequence: "asc" }
+                },
                 // Sanitized passenger info (first name only)
                 rider: {
                     select: {
@@ -72,7 +92,14 @@ export async function GET(
 
         return NextResponse.json({
             id: ride.id,
+            bookingReference: ride.bookingReference,
             status: ride.status,
+            paymentStatus: ride.paymentStatus,
+            paymentMethod: ride.paymentMethod,
+            paymentAwaitingPassenger: ride.paymentAwaitingPassenger,
+            cancelledAfterStart: ride.cancelledAfterStart,
+            cancellationFare: ride.cancellationFare,
+            isSharingActive: ride.isSharingActive,
             originAddress: ride.originAddress,
             destAddress: ride.destAddress,
             originLat: ride.originLat,
@@ -82,6 +109,7 @@ export async function GET(
             fare: ride.fare,
             vehicleType: ride.vehicleType,
             rideCategory: ride.rideCategory,
+            stops: ride.stops || [],
             createdAt: ride.createdAt,
             startedAt: ride.startedAt,
             completedAt: ride.completedAt,
@@ -117,6 +145,12 @@ export async function GET(
                 speed: ride.driver.speed || 0,
                 heading: ride.driver.heading || 0
             } : null
+        }, {
+            headers: {
+                "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            }
         });
     } catch (error) {
         console.error("Public ride tracking error:", error);

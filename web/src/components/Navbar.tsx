@@ -100,7 +100,12 @@ export default function Navbar() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem("user");
+    try {
+      localStorage.removeItem("user");
+      localStorage.removeItem("token");
+      localStorage.removeItem("africab_active_ride_id");
+      localStorage.removeItem("guest_active_ride_id");
+    } catch {}
     window.location.href = "/";
   };
 

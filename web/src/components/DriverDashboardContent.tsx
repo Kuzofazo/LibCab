@@ -821,6 +821,10 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                 cancelledBy: rideData.cancelledBy || "RIDER"
                             });
                         }
+                        if (incomingOfferRef.current?.rideId === updateRideId) {
+                            setIncomingOffer(null);
+                            if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+                        }
                         setAvailableRides(prev => prev.filter(r => r.id !== updateRideId));
                     } else if (activeRideRef.current && activeRideRef.current.id === updateRideId) {
                         if (rideData?.status === "COMPLETED") {
