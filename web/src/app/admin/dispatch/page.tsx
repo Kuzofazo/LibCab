@@ -649,7 +649,7 @@ export default function DispatchPage() {
             </div>
 
             {/* Clean KPI Summary Strip (Never clips or overlaps map) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-[1.75rem] border border-slate-200/90 shadow-sm flex flex-col justify-between gap-3">
                     <div className="flex justify-between items-center gap-2">
                         <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-100 flex items-center justify-center shrink-0">
@@ -842,7 +842,7 @@ export default function DispatchPage() {
                             </span>
                         </div>
 
-                        <div className="grid grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
                             {(["ALL", "REQUESTED", "ACTIVE", "COMPLETED"] as const).map(tab => (
                                 <button
                                     key={tab}

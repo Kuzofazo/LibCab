@@ -442,7 +442,7 @@ export default function UsersPage() {
     return (
         <div className="space-y-6">
             {/* Toast Notifications */}
-            <div className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-2 pointer-events-none">
+            <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-[9999] flex flex-col gap-2 pointer-events-none">
                 {toasts.map(toast => (
                     <div
                         key={toast.id}
@@ -460,12 +460,12 @@ export default function UsersPage() {
             </div>
 
             {/* Header */}
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-gray-100">
                 <div>
-                    <h2 className="text-3xl font-bold text-gray-900">User Management</h2>
-                    <p className="text-gray-500 mt-1 font-medium">Control center for Riders, Drivers, and Admins.</p>
+                    <h2 className="text-2xl sm:text-3xl font-bold text-gray-900">User Management</h2>
+                    <p className="text-gray-500 mt-1 text-sm font-medium">Control center for Riders, Drivers, and Admins.</p>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
                     <button
                         onClick={() => {
                             setIsSyncing(true);
@@ -501,7 +501,7 @@ export default function UsersPage() {
 
             {/* Stats & Tabs */}
             <div className="flex flex-col gap-6">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                     {[
                         { label: "Total Users", value: users.length, color: "bg-gray-100 text-gray-700" },
                         { label: "Drivers", value: users.filter(u => u.role === "DRIVER").length, color: "bg-blue-100 text-blue-700" },
@@ -517,7 +517,7 @@ export default function UsersPage() {
                     ))}
                 </div>
 
-                <div className="flex gap-1 bg-gray-100 p-1 rounded-2xl w-fit">
+                <div className="flex flex-wrap gap-1 bg-gray-100 p-1 rounded-2xl w-full sm:w-fit">
                     {[
                         { id: "ALL", label: "All Users", icon: UserIcon },
                         { id: "DRIVER", label: "Drivers", icon: Car },
@@ -526,7 +526,7 @@ export default function UsersPage() {
                         <button
                             key={tab.id}
                             onClick={() => setCurrentTab(tab.id as "ALL" | "DRIVER" | "RIDER")}
-                            className={`flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold transition-all ${
+                            className={`flex-1 sm:flex-initial justify-center flex items-center gap-2 px-4 sm:px-6 py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all ${
                                 currentTab === tab.id 
                                 ? "bg-white text-gray-900 shadow-sm" 
                                 : "text-gray-500 hover:text-gray-700 hover:bg-gray-200/50"

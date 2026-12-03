@@ -327,18 +327,18 @@ export default function DriverSignupsAdminPage() {
             )}
 
             {/* Header Banner */}
-            <div className="relative overflow-hidden rounded-[2.5rem] bg-gradient-to-r from-black via-[#0d1614] to-[#042a22] p-8 md:p-10 border border-white/10 shadow-2xl">
+            <div className="relative overflow-hidden rounded-3xl sm:rounded-[2.25rem] bg-gradient-to-r from-black via-[#0d1614] to-[#042a22] p-5 sm:p-7 lg:p-8 border border-white/10 shadow-2xl">
                 <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-                <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-                    <div>
-                        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 text-amber-400 text-xs font-black uppercase tracking-wider mb-3 border border-white/10 backdrop-blur-sm">
-                            <Radio className="w-3.5 h-3.5 animate-pulse text-amber-400" />
-                            Live Driver Ingestion & Review Portal
+                <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                    <div className="min-w-0">
+                        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 text-amber-400 text-[11px] font-black uppercase tracking-wider mb-3 border border-white/10 backdrop-blur-sm">
+                            <Radio className="w-3.5 h-3.5 animate-pulse text-amber-400 shrink-0" />
+                            <span>Live Driver Ingestion &amp; Review Portal</span>
                         </div>
-                        <h1 className="text-3xl md:text-4xl font-black text-white tracking-tight">
+                        <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white tracking-tight">
                             Driver Sign-up Management
                         </h1>
-                        <p className="text-sm md:text-base text-gray-300 font-medium mt-2 max-w-2xl">
+                        <p className="text-xs sm:text-sm lg:text-base text-gray-300 font-medium mt-2 max-w-2xl">
                             Central administrative approval desk. Review new driver registrations, verify vehicle credentials, and authorize accounts for ride-hailing services.
                         </p>
                     </div>
@@ -346,7 +346,7 @@ export default function DriverSignupsAdminPage() {
                     <button
                         onClick={() => fetchApplications()}
                         disabled={refreshing}
-                        className="self-start md:self-auto inline-flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 active:scale-95 text-white font-black text-xs uppercase tracking-widest border border-white/15 transition-all shadow-lg backdrop-blur-md cursor-pointer disabled:opacity-50"
+                        className="w-full lg:w-auto justify-center inline-flex items-center gap-2.5 px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 active:scale-95 text-white font-black text-xs uppercase tracking-widest border border-white/15 transition-all shadow-lg backdrop-blur-md cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                         <RefreshCw className={cn("w-4 h-4", refreshing && "animate-spin")} />
                         {refreshing ? "Refreshing..." : "Sync Applications"}
@@ -355,7 +355,7 @@ export default function DriverSignupsAdminPage() {
             </div>
 
             {/* Metric KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
                 {/* Total Applications */}
                 <div className="bg-black/90 p-6 rounded-[2rem] border border-white/10 shadow-xl relative overflow-hidden group hover:border-white/25 transition-all">
                     <div className="flex items-center justify-between mb-4">
@@ -501,8 +501,104 @@ export default function DriverSignupsAdminPage() {
                         </p>
                     </div>
                 ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse">
+                    <>
+                        {/* Mobile & Small Tablet Cards View */}
+                        <div className="md:hidden divide-y divide-gray-100">
+                            {filteredApplications.map((app) => {
+                                const isApproved = app.approvalStatus === "APPROVED";
+                                const isRejected = app.approvalStatus === "REJECTED";
+                                const isPending = app.approvalStatus === "PENDING";
+                                const isActing = actionLoadingId === app.id;
+                                return (
+                                    <div key={`mob-${app.id}`} className="p-4 sm:p-5 space-y-3.5">
+                                        <div className="flex items-start justify-between gap-3">
+                                            <div className="flex items-center gap-3 min-w-0">
+                                                <div className="w-10 h-10 rounded-xl bg-black text-white flex items-center justify-center font-black text-sm shrink-0">
+                                                    {app.name.charAt(0).toUpperCase()}
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <p className="font-black text-gray-900 text-sm truncate">{app.name}</p>
+                                                    <p className="text-[11px] font-bold text-gray-400 truncate">
+                                                        ID: {app.id.slice(-6).toUpperCase()} • {app.country}
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            {isPending && (
+                                                <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300/60">
+                                                    <Clock className="w-3 h-3" /> Pending
+                                                </span>
+                                            )}
+                                            {isApproved && (
+                                                <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300/60">
+                                                    <CheckCircle2 className="w-3 h-3" /> Approved
+                                                </span>
+                                            )}
+                                            {isRejected && (
+                                                <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300/60">
+                                                    <XCircle className="w-3 h-3" /> Rejected
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs bg-gray-50 rounded-2xl p-3 border border-gray-100">
+                                            <div className="space-y-1 min-w-0">
+                                                <p className="font-bold text-gray-800 truncate flex items-center gap-1.5">
+                                                    <Phone className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                                                    <span>{app.phone}</span>
+                                                </p>
+                                                <p className="text-[11px] text-gray-500 truncate flex items-center gap-1.5">
+                                                    <Mail className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                                                    <span>{app.email}</span>
+                                                </p>
+                                            </div>
+                                            <div className="space-y-1 min-w-0">
+                                                <p className="font-black text-gray-900 truncate flex items-center gap-1.5">
+                                                    <Car className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                                    <span>{app.vehicleColor} {app.vehicleModel}</span>
+                                                </p>
+                                                <p className="text-[10px] font-bold text-gray-500 truncate">
+                                                    Plate: {app.licensePlate} • DL: {app.driverLicense}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                            <button
+                                                onClick={() => {
+                                                    setSelectedApp(app);
+                                                    setIsDetailModalOpen(true);
+                                                }}
+                                                className="px-3.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black inline-flex items-center gap-1.5"
+                                            >
+                                                <Eye className="w-3.5 h-3.5" /> Details
+                                            </button>
+                                            {!isApproved && (
+                                                <button
+                                                    onClick={() => handleApprove(app)}
+                                                    disabled={isActing}
+                                                    className="flex-1 justify-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs disabled:opacity-50"
+                                                >
+                                                    <Check className="w-3.5 h-3.5" /> Approve
+                                                </button>
+                                            )}
+                                            {!isRejected && (
+                                                <button
+                                                    onClick={() => openRejectModal(app)}
+                                                    disabled={isActing}
+                                                    className="flex-1 justify-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs disabled:opacity-50"
+                                                >
+                                                    <X className="w-3.5 h-3.5" /> Reject
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        {/* Desktop Table View */}
+                        <div className="hidden md:block overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="border-b border-gray-100 bg-gray-50/70 text-[10px] font-black uppercase tracking-wider text-gray-500">
                                     <th className="py-4 px-6">Driver Info</th>
@@ -669,16 +765,17 @@ export default function DriverSignupsAdminPage() {
                                         </tr>
                                     );
                                 })}
-                            </tbody>
-                        </table>
-                    </div>
+                                </tbody>
+                            </table>
+                        </div>
+                    </>
                 )}
             </div>
 
             {/* Application Detail Review Modal */}
             {isDetailModalOpen && selectedApp && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-                    <div className="bg-white w-full max-w-2xl rounded-[2.5rem] shadow-2xl border border-gray-100 overflow-hidden animate-in zoom-in-95 duration-200">
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+                    <div className="bg-white w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl sm:rounded-[2.5rem] shadow-2xl border border-gray-100 overflow-hidden animate-in zoom-in-95 duration-200">
                         {/* Modal Header */}
                         <div className="bg-black text-white p-6 md:p-8 flex items-center justify-between">
                             <div className="flex items-center gap-4">
@@ -784,22 +881,22 @@ export default function DriverSignupsAdminPage() {
                         </div>
 
                         {/* Modal Footer Actions */}
-                        <div className="p-6 bg-gray-50 border-t border-gray-100 flex items-center justify-between gap-4">
+                        <div className="p-4 sm:p-6 bg-gray-50 border-t border-gray-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
                             <button
                                 onClick={() => setIsDetailModalOpen(false)}
-                                className="px-6 py-3 rounded-2xl bg-gray-200 hover:bg-gray-300 font-black text-xs uppercase tracking-wider text-gray-700 transition-colors cursor-pointer"
+                                className="w-full sm:w-auto px-6 py-3 rounded-2xl bg-gray-200 hover:bg-gray-300 font-black text-xs uppercase tracking-wider text-gray-700 transition-colors cursor-pointer"
                             >
                                 Close
                             </button>
 
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full sm:w-auto">
                                 {selectedApp.approvalStatus !== "REJECTED" && (
                                     <button
                                         onClick={() => {
                                             setIsDetailModalOpen(false);
                                             openRejectModal(selectedApp);
                                         }}
-                                        className="px-6 py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer"
+                                        className="w-full sm:w-auto px-6 py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer"
                                     >
                                         Reject Application
                                     </button>
@@ -811,7 +908,7 @@ export default function DriverSignupsAdminPage() {
                                             await handleApprove(selectedApp);
                                             setIsDetailModalOpen(false);
                                         }}
-                                        className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer flex items-center gap-2"
+                                        className="w-full sm:w-auto justify-center px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer flex items-center gap-2"
                                     >
                                         <Check className="w-4 h-4" />
                                         Approve & Activate Driver
@@ -825,8 +922,8 @@ export default function DriverSignupsAdminPage() {
 
             {/* Rejection Reason Modal */}
             {isRejectModalOpen && appToReject && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-                    <div className="bg-white w-full max-w-lg rounded-[2.5rem] shadow-2xl border border-gray-100 overflow-hidden animate-in zoom-in-95 duration-200">
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+                    <div className="bg-white w-full max-w-lg max-h-[90vh] flex flex-col rounded-3xl sm:rounded-[2.5rem] shadow-2xl border border-gray-100 overflow-hidden animate-in zoom-in-95 duration-200">
                         <div className="bg-rose-950 text-rose-200 p-6 md:p-8 flex items-center justify-between border-b border-rose-800/40">
                             <div className="flex items-center gap-3">
                                 <div className="w-12 h-12 rounded-2xl bg-rose-900/60 text-rose-300 flex items-center justify-center border border-rose-700/50">

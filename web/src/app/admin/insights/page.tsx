@@ -163,7 +163,7 @@ export default function PerformanceInsightsPage() {
             ) : (
                 <div className="space-y-8">
                     {/* Top Stats Cards */}
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6">
                         <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm flex flex-col justify-between">
                             <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-4">Operational Health</p>
                             <div className="flex items-end gap-3">

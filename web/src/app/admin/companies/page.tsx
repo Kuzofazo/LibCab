@@ -321,7 +321,7 @@ export default function AdminCompanyManagementPage() {
             )}
 
             {/* KPI Metric Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
                 <div className="bg-white p-6 rounded-[2rem] border border-slate-200/80 shadow-sm relative overflow-hidden group">
                     <div className="flex justify-between items-start">
                         <div>
@@ -430,7 +430,7 @@ export default function AdminCompanyManagementPage() {
                     <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Loading Company Fleets...</p>
                 </div>
             ) : companies.length === 0 ? (
-                <div className="bg-white p-12 rounded-[2.5rem] border border-slate-200/80 text-center">
+                <div className="bg-white p-6 sm:p-12 rounded-3xl sm:rounded-[2.5rem] border border-slate-200/80 text-center">
                     <Building2 className="mx-auto text-slate-300 mb-3" size={48} />
                     <h4 className="text-lg font-black text-slate-700">No Companies Found</h4>
                     <p className="text-xs text-slate-400 font-semibold mt-1 max-w-sm mx-auto">
@@ -480,7 +480,7 @@ export default function AdminCompanyManagementPage() {
                                 </div>
 
                                 {/* Fleet Telemetry Health Summary */}
-                                <div className="grid grid-cols-4 gap-2 bg-slate-50 p-4 rounded-2xl border border-slate-100 mb-5">
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3.5 sm:p-4 rounded-2xl border border-slate-100 mb-5">
                                     <div className="text-center">
                                         <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Vehicles</p>
                                         <p className="text-base font-black text-[#0F2F2F] mt-0.5">{company.stats?.totalVehicles || 0}</p>

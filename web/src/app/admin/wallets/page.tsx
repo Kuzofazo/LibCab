@@ -275,7 +275,7 @@ export default function AdminDriverWalletsPage() {
             </div>
 
             {/* Stats Cards */}
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
                 {[
                     { label: "Total Drivers", value: stats.totalDrivers ?? stats.totalWallets ?? "—", icon: Users, color: "bg-slate-900 text-white" },
                     { label: "Total Balance", value: stats.totalBalance != null ? `${Number(stats.totalBalance).toFixed(2)} LRD` : "—", icon: DollarSign, color: "bg-emerald-600 text-white" },
@@ -284,10 +284,10 @@ export default function AdminDriverWalletsPage() {
                     { label: "Suspended", value: stats.suspendedWallets ?? "—", icon: X, color: "bg-red-50 text-red-800" },
                     { label: "No Wallet", value: stats.driversWithoutWallets ?? "—", icon: Wallet, color: "bg-slate-50 text-slate-700" },
                 ].map(({ label, value, icon: Icon, color }, i) => (
-                    <div key={i} className={`${color} rounded-3xl p-4 flex flex-col gap-1`}>
-                        <Icon size={16} className="opacity-60" />
-                        <p className="text-[9px] font-black uppercase tracking-wider opacity-70">{label}</p>
-                        <p className="text-2xl font-black">{value}</p>
+                    <div key={i} className={`${color} rounded-3xl p-4 flex flex-col gap-1 min-w-0`}>
+                        <Icon size={16} className="opacity-60 shrink-0" />
+                        <p className="text-[9px] font-black uppercase tracking-wider opacity-70 truncate">{label}</p>
+                        <p className="text-xl sm:text-2xl font-black truncate">{value}</p>
                     </div>
                 ))}
             </div>
@@ -306,7 +306,7 @@ export default function AdminDriverWalletsPage() {
                         {editingConfig ? "Cancel" : "Edit Settings"}
                     </button>
                 </div>
-                <div className="p-5 grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     {[
                         { label: "Min. Balance (LRD)", key: "minBalance", type: "number" },
                         { label: "Ride Deposit (LRD)", key: "depositAmount", type: "number" },
@@ -386,8 +386,8 @@ export default function AdminDriverWalletsPage() {
             {/* Wallet List */}
             <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
                 {/* List Filters */}
-                <div className="flex flex-wrap items-center gap-3 p-5 border-b border-slate-100">
-                    <div className="relative flex-1 min-w-[200px]">
+                <div className="flex flex-wrap items-center gap-3 p-4 sm:p-5 border-b border-slate-100">
+                    <div className="relative flex-1 min-w-0 w-full sm:min-w-[200px]">
                         <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
                             value={search}
@@ -422,9 +422,9 @@ export default function AdminDriverWalletsPage() {
                     <div className="divide-y divide-slate-100">
                         {filteredWallets.map((wallet: WalletEntry) => (
                             <div key={wallet.id} className="p-4 hover:bg-slate-50 transition-colors">
-                                <div className="flex flex-wrap items-center gap-4">
+                                <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
                                     {/* Driver Info */}
-                                    <div className="flex-1 min-w-[200px]">
+                                    <div className="flex-1 min-w-0 sm:min-w-[200px]">
                                         <div className="flex items-center gap-2 flex-wrap">
                                             <p className="font-black text-sm text-slate-900">{wallet.driver?.user?.name ?? "Unknown Driver"}</p>
                                             {wallet.hasWallet === false && (
@@ -445,7 +445,7 @@ export default function AdminDriverWalletsPage() {
                                     </div>
 
                                     {/* Balance */}
-                                    <div className="text-right min-w-[120px]">
+                                    <div className="text-left sm:text-right min-w-0 sm:min-w-[120px]">
                                         <p className="font-black text-lg text-slate-900">
                                             {Number(wallet.balance).toFixed(2)}{" "}
                                             <span className="text-xs text-slate-500 font-bold">{wallet.currency || "LRD"}</span>

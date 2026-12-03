@@ -22,7 +22,8 @@ import {
     UserCheck,
     CalendarClock,
     Luggage,
-    Wallet
+    Wallet,
+    X
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -44,7 +45,12 @@ const menuItems = [
     { icon: Settings, label: "SETTINGS", href: "/admin/settings" },
 ];
 
-export default function AdminSidebar() {
+interface AdminSidebarProps {
+    mobileOpen?: boolean;
+    onClose?: () => void;
+}
+
+export default function AdminSidebar({ mobileOpen = false, onClose }: AdminSidebarProps) {
     const pathname = usePathname();
     const [user, setUser] = useState<{name: string, email: string} | null>(null);
     const navRef = useRef<HTMLElement>(null);
@@ -145,6 +151,15 @@ export default function AdminSidebar() {
         }
     }, []);
 
+    useEffect(() => {
+        if (!mobileOpen) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") onClose?.();
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+    }, [mobileOpen, onClose]);
+
     const scrollNav = (direction: 'up' | 'down') => {
         if (navRef.current) {
             const scrollAmount = direction === 'up' ? -150 : 150;
@@ -153,139 +168,167 @@ export default function AdminSidebar() {
     };
 
     return (
-        <aside className="w-72 bg-black text-white h-screen fixed left-0 top-0 overflow-hidden flex flex-col z-50 border-r border-white/5">
-            {/* Jothan Taylor Style Profile Header */}
-            <div className="p-6 pb-2">
-                <div className="bg-[#111111] rounded-[2rem] p-6 text-center relative overflow-hidden border border-white/5">
-                    <div className="absolute top-2 left-4 flex items-center gap-1.5">
-                        <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
-                        <span className="text-[7px] font-black text-green-500 uppercase tracking-widest">Active</span>
-                    </div>
-                    <div className="absolute top-2 right-4 text-white/20">
-                        <Settings size={12} className="cursor-pointer hover:text-white transition-colors" />
-                    </div>
-                    
-                    <div className="w-16 h-16 rounded-full mx-auto mb-3 overflow-hidden border-2 border-white/10">
-                        <Image
-                            src="/africab-logo.png"
-                            alt="AfriCab Logo"
-                            width={64}
-                            height={64}
-                            className="w-full h-full object-cover"
-                        />
-                    </div>
-                    <h2 className="text-sm font-black tracking-tight">{user?.name || "JOTHAN TAYLOR"}</h2>
-                    <p className="text-[9px] text-white/40 font-bold uppercase tracking-widest mt-0.5">Fleet Administrator</p>
-                </div>
-            </div>
-
-            {/* Navigation with Scroll Buttons */}
-            <div className="flex-1 relative overflow-hidden flex flex-col min-h-0">
-                <AnimatePresence>
-                    {showUpBtn && (
-                        <motion.button
-                            initial={{ opacity: 0, y: -10 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: -10 }}
-                            onClick={() => scrollNav('up')}
-                            className="absolute top-0 left-1/2 -translate-x-1/2 z-20 bg-gradient-to-b from-black to-transparent w-full pt-2 pb-8 flex justify-center text-white/40 hover:text-white transition-colors"
-                        >
-                            <ChevronUp size={20} strokeWidth={3} />
-                        </motion.button>
-                    )}
-                </AnimatePresence>
-
-                <nav 
-                    ref={navRef}
-                    className="flex-1 mt-2 space-y-1 overflow-y-auto relative pr-0 scrollbar-hide"
-                >
-                    {menuItems.map((item) => {
-                        const isActive = pathname === item.href;
-                        return (
+        <>
+            {mobileOpen && (
+                <div
+                    onClick={onClose}
+                    aria-hidden="true"
+                    className="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 lg:hidden transition-opacity"
+                />
+            )}
+            <aside
+                className={cn(
+                    "w-72 lg:w-64 xl:w-72 bg-black text-white h-[100dvh] fixed left-0 top-0 overflow-hidden flex flex-col z-50 border-r border-white/10 transition-transform duration-300 ease-out",
+                    mobileOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full lg:translate-x-0"
+                )}
+            >
+                {/* Profile Header */}
+                <div className="p-4 pb-2 shrink-0">
+                    <div className="bg-[#111111] rounded-2xl p-4 text-center relative overflow-hidden border border-white/5">
+                        <div className="absolute top-2.5 left-3.5 flex items-center gap-1.5">
+                            <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
+                            <span className="text-[8px] font-black text-green-500 uppercase tracking-widest">Active</span>
+                        </div>
+                        <div className="absolute top-2 right-2.5 flex items-center gap-1.5">
                             <Link
-                                key={item.label}
-                                href={item.href}
-                                prefetch={true}
-                                className={cn(
-                                    "flex items-center gap-4 px-8 py-4 text-[11px] font-black tracking-[0.15em] transition-all relative group",
-                                    isActive 
-                                        ? "text-black z-10" 
-                                        : "text-white/40 hover:text-white"
-                                )}
+                                href="/admin/settings"
+                                onClick={() => onClose?.()}
+                                className="p-1 text-white/30 hover:text-white transition-colors"
+                                title="Admin Settings"
                             >
-                                {/* The "Bubble" active state */}
-                                {isActive && (
-                                    <div className="absolute inset-0 left-4 bg-slate-100 rounded-l-[2rem] -mr-0">
-                                        <div className="absolute top-[-2rem] right-0 w-8 h-8 bg-slate-100 rounded-full shadow-[16px_16px_0_0_#f1f5f9]" />
-                                        <div className="absolute bottom-[-2rem] right-0 w-8 h-8 bg-slate-100 rounded-full shadow-[16px_-16px_0_0_#f1f5f9]" />
-                                    </div>
-                                )}
-                                
-                                <item.icon size={18} className={cn("relative z-10", isActive ? "text-black" : "text-white/40 group-hover:text-white")} />
-                                <span className="relative z-10 flex-1">{item.label}</span>
-                                {item.href === "/admin/driver-signups" && pendingCount > 0 && (
-                                    <span className={cn(
-                                        "relative z-10 ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center animate-pulse",
-                                        isActive ? "bg-black text-amber-400" : "bg-amber-500 text-black shadow-lg shadow-amber-500/30"
-                                    )}>
-                                        {pendingCount}
-                                    </span>
-                                )}
-                                {item.href === "/admin/scheduled" && scheduledCount > 0 && (
-                                    <span className={cn(
-                                        "relative z-10 ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center",
-                                        isActive ? "bg-black text-blue-400" : "bg-blue-500 text-white shadow-lg shadow-blue-500/30"
-                                    )}>
-                                        {scheduledCount}
-                                    </span>
-                                )}
-                                {item.href === "/admin/lost-items" && lostItemsCount > 0 && (
-                                    <span className={cn(
-                                        "relative z-10 ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center animate-pulse",
-                                        isActive ? "bg-black text-purple-400" : "bg-purple-600 text-white shadow-lg shadow-purple-600/30"
-                                    )}>
-                                        {lostItemsCount}
-                                    </span>
-                                )}
-                                {item.href === "/admin/wallets" && ineligibleWallets > 0 && (
-                                    <span className={cn(
-                                        "relative z-10 ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center",
-                                        isActive ? "bg-black text-orange-400" : "bg-orange-500 text-black shadow-lg shadow-orange-500/30"
-                                    )}>
-                                        {ineligibleWallets}
-                                    </span>
-                                )}
+                                <Settings size={13} />
                             </Link>
-                        );
-                    })}
-                </nav>
+                            {onClose && (
+                                <button
+                                    type="button"
+                                    onClick={onClose}
+                                    className="lg:hidden p-1 rounded-lg bg-white/10 text-white/70 hover:text-white transition-colors"
+                                    aria-label="Close navigation menu"
+                                >
+                                    <X size={14} />
+                                </button>
+                            )}
+                        </div>
 
-                <AnimatePresence>
-                    {showDownBtn && (
-                        <motion.button
-                            initial={{ opacity: 0, y: 10 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: 10 }}
-                            onClick={() => scrollNav('down')}
-                            className="absolute bottom-0 left-1/2 -translate-x-1/2 z-20 bg-gradient-to-t from-black to-transparent w-full pb-2 pt-8 flex justify-center text-white/40 hover:text-white transition-colors"
-                        >
-                            <ChevronDown size={20} strokeWidth={3} />
-                        </motion.button>
-                    )}
-                </AnimatePresence>
-            </div>
-
-            {/* Bottom Section */}
-            <div className="p-8 pt-4">
-                <div className="bg-white/5 rounded-3xl p-6 relative overflow-hidden group hover:bg-white/10 transition-all cursor-pointer border border-white/5">
-                    <div className="absolute top-0 right-0 -mr-4 -mt-4 w-16 h-16 bg-white/5 rounded-full blur-xl group-hover:bg-white/10" />
-                    <p className="text-[9px] font-black text-white/30 uppercase tracking-widest mb-2">System Status</p>
-                    <div className="flex items-center gap-2">
-                        <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-                        <span className="text-[10px] font-bold text-white/80">FLEET ONLINE</span>
+                        <div className="w-12 h-12 rounded-full mx-auto mb-2.5 overflow-hidden border-2 border-white/10">
+                            <Image
+                                src="/africab-logo.png"
+                                alt="AfriCab Logo"
+                                width={48}
+                                height={48}
+                                className="w-full h-full object-cover"
+                            />
+                        </div>
+                        <h2 className="text-sm font-black tracking-tight truncate">{user?.name || "JOTHAN TAYLOR"}</h2>
+                        <p className="text-[9px] text-white/40 font-bold uppercase tracking-widest mt-0.5">Fleet Administrator</p>
                     </div>
                 </div>
-            </div>
-        </aside>
+
+                {/* Navigation with Clean Scroll Indicators */}
+                <div className="flex-1 relative overflow-hidden flex flex-col min-h-0">
+                    <AnimatePresence>
+                        {showUpBtn && (
+                            <motion.button
+                                initial={{ opacity: 0, y: -6 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: -6 }}
+                                type="button"
+                                onClick={() => scrollNav('up')}
+                                aria-label="Scroll navigation up"
+                                className="absolute top-0 inset-x-0 z-20 bg-gradient-to-b from-black via-black/80 to-transparent pt-1.5 pb-4 flex justify-center text-white/50 hover:text-white transition-colors"
+                            >
+                                <ChevronUp size={16} strokeWidth={3} />
+                            </motion.button>
+                        )}
+                    </AnimatePresence>
+
+                    <nav
+                        ref={navRef}
+                        className="flex-1 py-2 space-y-1 overflow-y-auto overflow-x-hidden scrollbar-hide"
+                    >
+                        {menuItems.map((item) => {
+                            const isActive = pathname === item.href;
+                            return (
+                                <Link
+                                    key={item.label}
+                                    href={item.href}
+                                    prefetch={true}
+                                    onClick={() => onClose?.()}
+                                    className={cn(
+                                        "mx-3 px-4 py-2.5 rounded-2xl flex items-center gap-3 text-[11px] font-black tracking-[0.12em] transition-all relative group",
+                                        isActive
+                                            ? "bg-slate-100 text-black shadow-lg"
+                                            : "text-white/55 hover:text-white hover:bg-white/10"
+                                    )}
+                                >
+                                    <item.icon size={17} className={cn("shrink-0", isActive ? "text-black" : "text-white/45 group-hover:text-white")} />
+                                    <span className="flex-1 truncate">{item.label}</span>
+                                    {item.href === "/admin/driver-signups" && pendingCount > 0 && (
+                                        <span className={cn(
+                                            "ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center animate-pulse shrink-0",
+                                            isActive ? "bg-black text-amber-400" : "bg-amber-500 text-black shadow-lg shadow-amber-500/30"
+                                        )}>
+                                            {pendingCount}
+                                        </span>
+                                    )}
+                                    {item.href === "/admin/scheduled" && scheduledCount > 0 && (
+                                        <span className={cn(
+                                            "ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center shrink-0",
+                                            isActive ? "bg-black text-blue-400" : "bg-blue-500 text-white shadow-lg shadow-blue-500/30"
+                                        )}>
+                                            {scheduledCount}
+                                        </span>
+                                    )}
+                                    {item.href === "/admin/lost-items" && lostItemsCount > 0 && (
+                                        <span className={cn(
+                                            "ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center animate-pulse shrink-0",
+                                            isActive ? "bg-black text-purple-400" : "bg-purple-600 text-white shadow-lg shadow-purple-600/30"
+                                        )}>
+                                            {lostItemsCount}
+                                        </span>
+                                    )}
+                                    {item.href === "/admin/wallets" && ineligibleWallets > 0 && (
+                                        <span className={cn(
+                                            "ml-auto px-2 py-0.5 text-[9px] font-black rounded-full transition-colors flex items-center justify-center shrink-0",
+                                            isActive ? "bg-black text-orange-400" : "bg-orange-500 text-black shadow-lg shadow-orange-500/30"
+                                        )}>
+                                            {ineligibleWallets}
+                                        </span>
+                                    )}
+                                </Link>
+                            );
+                        })}
+                    </nav>
+
+                    <AnimatePresence>
+                        {showDownBtn && (
+                            <motion.button
+                                initial={{ opacity: 0, y: 6 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: 6 }}
+                                type="button"
+                                onClick={() => scrollNav('down')}
+                                aria-label="Scroll navigation down"
+                                className="absolute bottom-0 inset-x-0 z-20 bg-gradient-to-t from-black via-black/80 to-transparent pb-1.5 pt-4 flex justify-center text-white/50 hover:text-white transition-colors"
+                            >
+                                <ChevronDown size={16} strokeWidth={3} />
+                            </motion.button>
+                        )}
+                    </AnimatePresence>
+                </div>
+
+                {/* Bottom Section */}
+                <div className="p-4 pt-2 shrink-0">
+                    <div className="bg-white/5 rounded-2xl p-3.5 relative overflow-hidden group hover:bg-white/10 transition-all cursor-pointer border border-white/5">
+                        <div className="absolute top-0 right-0 -mr-4 -mt-4 w-16 h-16 bg-white/5 rounded-full blur-xl group-hover:bg-white/10" />
+                        <p className="text-[9px] font-black text-white/30 uppercase tracking-widest mb-1">System Status</p>
+                        <div className="flex items-center gap-2">
+                            <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
+                            <span className="text-[10px] font-bold text-white/80">FLEET ONLINE</span>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+        </>
     );
 }

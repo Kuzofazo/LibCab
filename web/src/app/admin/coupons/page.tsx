@@ -478,7 +478,7 @@ export default function CouponsPage() {
                                 />
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Discount Rate *
@@ -506,7 +506,7 @@ export default function CouponsPage() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Minimum Ride Fare ($)
@@ -533,7 +533,7 @@ export default function CouponsPage() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Total Usage Limit
@@ -558,7 +558,7 @@ export default function CouponsPage() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Eligible Category
@@ -678,7 +678,7 @@ export default function CouponsPage() {
                             }}
                             className="p-6 space-y-4 max-h-[80vh] overflow-y-auto"
                         >
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Discount Amount
@@ -706,7 +706,7 @@ export default function CouponsPage() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Minimum Ride Fare ($)
@@ -734,7 +734,7 @@ export default function CouponsPage() {
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                     <label className="block text-xs font-black uppercase text-gray-700 mb-1">
                                         Total Usage Limit

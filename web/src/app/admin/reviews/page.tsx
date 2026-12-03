@@ -201,7 +201,7 @@ export default function AdminReviewsPage() {
             </div>
 
             {/* Quick Analytics & Verification Metrics */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-6">
                 <div className="bg-white p-6 rounded-[2.5rem] border border-gray-100 shadow-sm flex flex-col justify-between relative overflow-hidden">
                     <div className="absolute top-0 right-0 -mr-6 -mt-6 w-24 h-24 bg-yellow-400/10 rounded-full blur-xl" />
                     <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-3">Overall Platform Score</p>
@@ -327,7 +327,7 @@ export default function AdminReviewsPage() {
                         <p className="text-gray-400 font-black text-xs uppercase tracking-widest">Loading reviews and ratings...</p>
                     </div>
                 ) : filteredReviews.length === 0 ? (
-                    <div className="col-span-full bg-white rounded-[3rem] p-20 text-center border-2 border-dashed border-gray-200">
+                    <div className="col-span-full bg-white rounded-3xl sm:rounded-[3rem] p-8 sm:p-16 text-center border-2 border-dashed border-gray-200">
                         <div className="w-16 h-16 bg-gray-50 rounded-2xl flex items-center justify-center mx-auto mb-4 text-gray-300">
                             <AlertCircle size={32} />
                         </div>

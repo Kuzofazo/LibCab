@@ -148,15 +148,15 @@ export default function AdminFleetManagementPage() {
         <div className="space-y-6">
             {/* Header */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                    <h1 className="text-3xl font-black text-[#0F2F2F] tracking-tight flex items-center gap-3">
-                        Active Fleet Telematics
+                <div className="min-w-0">
+                    <h1 className="text-2xl sm:text-3xl font-black text-[#0F2F2F] tracking-tight flex flex-wrap items-center gap-2.5">
+                        <span>Active Fleet Telematics</span>
                         <span className="text-[11px] font-black uppercase px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full border border-emerald-200 flex items-center gap-1.5">
                             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                             Live GPS Stream
                         </span>
                     </h1>
-                    <p className="text-slate-500 font-medium text-sm mt-0.5">
+                    <p className="text-slate-500 font-medium text-sm mt-1">
                         Real-time location and telemetry of all active online drivers across Greater Monrovia. Offline drivers are automatically filtered out.
                         {lastUpdated && (
                             <span className="ml-2 text-slate-400 font-mono text-xs">
@@ -165,7 +165,7 @@ export default function AdminFleetManagementPage() {
                         )}
                     </p>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                     <button
                         onClick={() => loadData(true)}
                         disabled={refreshing}
@@ -185,7 +185,7 @@ export default function AdminFleetManagementPage() {
             </div>
 
             {/* KPI Metric Summary Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
                     <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-black">
                         <Car size={22} />
@@ -271,7 +271,7 @@ export default function AdminFleetManagementPage() {
             </div>
 
             {/* Live Telematics Map Display */}
-            <div className="h-[580px] w-full relative">
+            <div className="h-[360px] sm:h-[460px] lg:h-[580px] w-full relative rounded-3xl overflow-hidden">
                 <LiveFleetMap
                     objects={mapObjects}
                     selectedId={selectedDriverId}
@@ -480,7 +480,7 @@ export default function AdminFleetManagementPage() {
                             return (
                                 <div
                                     key={i}
-                                    className={`p-4 rounded-2xl border flex items-start justify-between gap-4 ${
+                                    className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4 ${
                                         isWarn ? "bg-amber-50/60 border-amber-200" : "bg-slate-50 border-slate-200"
                                     }`}
                                 >

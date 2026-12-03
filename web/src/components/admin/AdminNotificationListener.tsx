@@ -466,7 +466,7 @@ export default function AdminNotificationListener() {
 
                 {/* Dropdown Notification Drawer */}
                 {isOpen && (
-                    <div className="absolute right-0 mt-3 w-80 sm:w-96 bg-white rounded-3xl shadow-2xl border border-slate-100 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+                    <div className="fixed sm:absolute right-3 sm:right-0 top-16 sm:top-auto sm:mt-3 w-[calc(100vw-1.5rem)] sm:w-96 max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-100 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
                         <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
                             <div className="flex items-center gap-2">
                                 <Bell size={16} className="text-yellow-400" />
@@ -549,7 +549,7 @@ export default function AdminNotificationListener() {
             {/* CRITICAL SOS EMERGENCY MODAL / OVERLAY */}
             {emergencySos && (
                 <div className="fixed inset-0 z-[400] flex items-center justify-center p-4 bg-red-950/80 backdrop-blur-md animate-in fade-in duration-200">
-                    <div className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl border-4 border-red-600 overflow-hidden animate-in zoom-in-95 duration-200">
+                    <div className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white rounded-3xl shadow-2xl border-4 border-red-600 animate-in zoom-in-95 duration-200">
                         {/* Header Banner */}
                         <div className="bg-red-600 text-white p-6 relative overflow-hidden">
                             <div className="absolute top-0 right-0 -mr-8 -mt-8 w-32 h-32 bg-white/10 rounded-full blur-2xl pointer-events-none" />
@@ -661,7 +661,7 @@ export default function AdminNotificationListener() {
             {/* CYBER INTRUSION ALERT MODAL / OVERLAY */}
             {securityAlert && (
                 <div className="fixed inset-0 z-[450] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
-                    <div className="relative w-full max-w-lg bg-slate-950 text-white rounded-3xl shadow-2xl border-2 border-red-500 overflow-hidden animate-in zoom-in-95 duration-200">
+                    <div className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto bg-slate-950 text-white rounded-3xl shadow-2xl border-2 border-red-500 animate-in zoom-in-95 duration-200">
                         {/* Header Banner */}
                         <div className="bg-gradient-to-r from-red-600 via-red-700 to-black text-white p-6 relative overflow-hidden">
                             <div className="flex items-center justify-between">
@@ -754,7 +754,7 @@ export default function AdminNotificationListener() {
 
             {/* Floating Live Pop-Up Toast Alert */}
             {activeToast && !emergencySos && (
-                <div className="fixed bottom-6 right-6 z-50 max-w-md w-full animate-in slide-in-from-bottom-5 fade-in duration-300 pointer-events-auto">
+                <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 sm:max-w-md sm:w-full animate-in slide-in-from-bottom-5 fade-in duration-300 pointer-events-auto">
                     <div className={`p-5 rounded-3xl shadow-2xl border backdrop-blur-xl ${activeToast.type === "REQUEST"
                         ? "bg-slate-900/95 text-white border-red-500/40 shadow-red-950/40"
                         : "bg-slate-900/95 text-white border-emerald-500/40 shadow-emerald-950/40"
