@@ -19,18 +19,24 @@ import {
     Car,
     Phone,
     ShieldAlert,
-    Trash2
+    Trash2,
+    Maximize2,
+    Minimize2,
+    Crosshair,
+    Radio
 } from "lucide-react";
 import { formatLRD, formatUSD } from "@/utils/currency";
 import dynamic from 'next/dynamic';
+import type { MapMarker } from "@/components/MapComponent";
 
 const Map = dynamic(() => import('@/components/MapComponent'), {
     ssr: false,
-    loading: () => <div className="h-[400px] w-full bg-gray-100 animate-pulse rounded-lg flex items-center justify-center text-gray-500">Loading Map...</div>
+    loading: () => <div className="h-full min-h-[480px] w-full bg-slate-100 animate-pulse flex items-center justify-center text-slate-500 font-bold text-sm">Loading Live Map...</div>
 });
 
 interface Ride {
     id: string;
+    driverId?: string;
     status: "REQUESTED" | "ACCEPTED" | "EN_ROUTE" | "ARRIVED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "AWAITING_CONFIRMATION";
     originAddress: string;
     destAddress: string;
@@ -41,9 +47,10 @@ interface Ride {
     guestPhone?: string;
     driver?: {
         id?: string;
+        userId?: string;
         licensePlate?: string | null;
         vehicleModel?: string | null;
-        user: { name: string; phone?: string };
+        user: { id?: string; name: string; phone?: string };
     };
     originLat?: number;
     originLng?: number;
@@ -110,6 +117,12 @@ export default function DispatchPage() {
     });
     const [isLiveMapOpen, setIsLiveMapOpen] = useState(false);
     const [userRole, setUserRole] = useState<string>("ADMIN");
+    const [focusedDriverId, setFocusedDriverId] = useState<string | null>(null);
+    const [focusedRideId, setFocusedRideId] = useState<string | null>(null);
+    const [showOfflineOnMap, setShowOfflineOnMap] = useState<boolean>(true);
+    const [driverSearch, setDriverSearch] = useState("");
+    const [driverStatusFilter, setDriverStatusFilter] = useState<"ALL" | "ONLINE" | "OFFLINE">("ALL");
+    const mapSectionRef = useRef<HTMLDivElement>(null);
 
     // Clearance Modal State
     const [isClearModalOpen, setIsClearModalOpen] = useState(false);
@@ -409,123 +422,486 @@ export default function DispatchPage() {
         }
     };
 
-    const mapMarkers = [
-        ...drivers.map(d => ({
-            id: d.id,
-            lat: d.currentLat || 0,
-            lng: d.currentLng || 0,
-            title: d.name,
-            subtitle: `${d.vehicle} • ${d.status}`,
-            type: (d.status === "ONLINE" || d.status === "AVAILABLE" ? "AVAILABLE_DRIVER" : "BUSY_DRIVER") as any
-        })).filter(d => d.lat !== 0),
-        ...rides.filter(r => r.status === "REQUESTED" || r.status === "IN_PROGRESS").map(r => ({
-            id: r.id,
-            lat: r.originLat || 0,
-            lng: r.originLng || 0,
-            title: r.rider?.name || r.guestName || "Guest",
-            subtitle: `Pickup: ${r.originAddress}`,
-            type: "PICKUP" as any
-        })).filter(r => r.lat !== 0),
-        ...rides.filter(r => r.status === "REQUESTED" || r.status === "IN_PROGRESS").map(r => ({
-            id: `dest-${r.id}`,
-            lat: r.destLat || 0,
-            lng: r.destLng || 0,
-            title: `Destination: ${r.rider?.name || r.guestName || "Guest"}`,
-            subtitle: `Dropoff: ${r.destAddress}`,
-            type: "DESTINATION" as any
-        })).filter(r => r.lat !== 0)
+    const ACTIVE_RIDE_STATUSES = new Set([
+        "REQUESTED",
+        "ACCEPTED",
+        "EN_ROUTE",
+        "ARRIVED",
+        "IN_PROGRESS",
+        "AWAITING_CONFIRMATION",
+    ]);
+    const ROUTE_RIDE_STATUSES = new Set([
+        "ACCEPTED",
+        "EN_ROUTE",
+        "ARRIVED",
+        "IN_PROGRESS",
+    ]);
+
+    const isDriverOnline = (drv: Driver) =>
+        drv.status === "ONLINE" || drv.status === "AVAILABLE" || Boolean(drv.isOnline);
+
+    const activeDriverIds = new Set<string>();
+    rides.forEach(r => {
+        if (ROUTE_RIDE_STATUSES.has(r.status)) {
+            if (r.driverId) activeDriverIds.add(r.driverId);
+            if (r.driver?.id) activeDriverIds.add(r.driver.id);
+            if (r.driver?.userId) activeDriverIds.add(r.driver.userId);
+            if (r.driver?.user?.id) activeDriverIds.add(r.driver.user.id);
+        }
+    });
+
+    const isDriverBusy = (drv: Driver) =>
+        drv.status === "BUSY" ||
+        drv.status === "ON_TRIP" ||
+        activeDriverIds.has(drv.id) ||
+        activeDriverIds.has(drv.driverProfileId);
+
+    const onlineDriversCount = drivers.filter(d => isDriverOnline(d) || isDriverBusy(d)).length;
+    const driversWithGpsCount = drivers.filter(d => Boolean(d.currentLat && d.currentLng)).length;
+    const pendingRidesCount = rides.filter(r => r.status === "REQUESTED").length;
+    const activeTripsCount = rides.filter(r => ROUTE_RIDE_STATUSES.has(r.status)).length;
+
+    const filteredRides = [...rides]
+        .filter(r => {
+            if (filter === "REQUESTED") return r.status === "REQUESTED";
+            if (filter === "ACTIVE") return ROUTE_RIDE_STATUSES.has(r.status) || r.status === "AWAITING_CONFIRMATION";
+            if (filter === "COMPLETED") return r.status === "COMPLETED";
+            return true;
+        })
+        .sort((a, b) => (b.sosAlert ? 1 : 0) - (a.sosAlert ? 1 : 0));
+
+    const filteredDrivers = drivers.filter(d => {
+        const online = isDriverOnline(d) || isDriverBusy(d);
+        if (driverStatusFilter === "ONLINE" && !online) return false;
+        if (driverStatusFilter === "OFFLINE" && online) return false;
+        const q = driverSearch.trim().toLowerCase();
+        if (!q) return true;
+        return (
+            (d.name || "").toLowerCase().includes(q) ||
+            (d.vehicle || "").toLowerCase().includes(q) ||
+            (d.licensePlate || "").toLowerCase().includes(q) ||
+            (d.phone || "").toLowerCase().includes(q) ||
+            (d.email || "").toLowerCase().includes(q)
+        );
+    });
+
+    const focusedDriver = focusedDriverId
+        ? drivers.find(d => d.id === focusedDriverId || d.driverProfileId === focusedDriverId) || null
+        : null;
+    const focusedRide = focusedRideId
+        ? rides.find(r => r.id === focusedRideId) || null
+        : null;
+
+    const handleFocusDriver = (driverId: string) => {
+        setFocusedRideId(null);
+        setFocusedDriverId(prev => (prev === driverId ? null : driverId));
+        mapSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+
+    const handleFocusRide = (rideId: string) => {
+        setFocusedDriverId(null);
+        setFocusedRideId(prev => (prev === rideId ? null : rideId));
+        mapSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+
+    const handleClearFocus = () => {
+        setFocusedDriverId(null);
+        setFocusedRideId(null);
+    };
+
+    const visibleMapDrivers = drivers.filter(d => {
+        if (!d.currentLat || !d.currentLng) return false;
+        if (focusedDriverId) {
+            return d.id === focusedDriverId || d.driverProfileId === focusedDriverId;
+        }
+        if (focusedRide) {
+            return Boolean(
+                focusedRide.driverId === d.id ||
+                focusedRide.driverId === d.driverProfileId ||
+                focusedRide.driver?.id === d.driverProfileId ||
+                focusedRide.driver?.user?.id === d.id ||
+                (focusedRide.driver?.user?.name && focusedRide.driver.user.name === d.name)
+            );
+        }
+        if (!showOfflineOnMap) {
+            return isDriverOnline(d) || isDriverBusy(d);
+        }
+        return true;
+    });
+
+    const visibleMapRides = rides.filter(r => {
+        if (focusedRideId) return r.id === focusedRideId;
+        if (focusedDriver) {
+            return (
+                ROUTE_RIDE_STATUSES.has(r.status) &&
+                (r.driverId === focusedDriver.id ||
+                    r.driverId === focusedDriver.driverProfileId ||
+                    r.driver?.id === focusedDriver.driverProfileId ||
+                    r.driver?.user?.id === focusedDriver.id ||
+                    (r.driver?.user?.name && r.driver.user.name === focusedDriver.name))
+            );
+        }
+        return ACTIVE_RIDE_STATUSES.has(r.status);
+    });
+
+    const mapMarkers: MapMarker[] = [
+        ...visibleMapDrivers.map(d => {
+            const online = isDriverOnline(d);
+            const busy = isDriverBusy(d);
+            return {
+                id: d.id,
+                lat: d.currentLat!,
+                lng: d.currentLng!,
+                title: d.name,
+                subtitle: `${d.vehicle}${d.licensePlate ? ` (${d.licensePlate})` : ""} • ${busy ? "ON TRIP" : online ? "ONLINE" : "OFFLINE"}`,
+                type: (busy ? "ASSIGNED_DRIVER" : online ? "AVAILABLE_DRIVER" : "BUSY_DRIVER") as MapMarker["type"],
+                vehicleType: d.vehicleType || d.vehicle,
+                licensePlate: d.licensePlate,
+                rating: d.rating,
+            };
+        }),
+        ...visibleMapRides
+            .filter(r => Boolean(r.originLat && r.originLng))
+            .map(r => ({
+                id: `pickup-${r.id}`,
+                lat: r.originLat!,
+                lng: r.originLng!,
+                title: r.rider?.name || r.guestName || "Guest",
+                subtitle: `Pickup (${r.status.replace("_", " ")}): ${r.originAddress}`,
+                type: "PICKUP" as MapMarker["type"],
+            })),
+        ...visibleMapRides
+            .filter(r => Boolean(r.destLat && r.destLng))
+            .map(r => ({
+                id: `dest-${r.id}`,
+                lat: r.destLat!,
+                lng: r.destLng!,
+                title: `Destination: ${r.rider?.name || r.guestName || "Guest"}`,
+                subtitle: `Dropoff: ${r.destAddress}`,
+                type: "DESTINATION" as MapMarker["type"],
+            })),
     ];
 
-    const mapRoutes = rides
-        .filter(r => (r.status === "ACCEPTED" || r.status === "IN_PROGRESS") && r.originLat && r.originLng && r.destLat && r.destLng)
+    const mapRoutes = visibleMapRides
+        .filter(r => ROUTE_RIDE_STATUSES.has(r.status) && r.originLat && r.originLng && r.destLat && r.destLng)
         .map(r => ({
             id: r.id,
             origin: [r.originLat!, r.originLng!] as [number, number],
             destination: [r.destLat!, r.destLng!] as [number, number],
-            color: r.status === "IN_PROGRESS" ? "#000000" : "#6366f1",
-            dashArray: r.status === "ACCEPTED" ? "10, 10" : undefined
+            color: r.status === "IN_PROGRESS" ? "#0f172a" : "#4f46e5",
+            dashArray: r.status === "ACCEPTED" || r.status === "EN_ROUTE" ? "10, 10" : undefined,
         }));
 
+    const handleMarkerClick = (marker: MapMarker) => {
+        if (marker.id.startsWith("pickup-") || marker.id.startsWith("dest-")) {
+            const rideId = marker.id.replace(/^(pickup|dest)-/, "");
+            setFocusedDriverId(null);
+            setFocusedRideId(rideId);
+            return;
+        }
+        setFocusedRideId(null);
+        setFocusedDriverId(marker.id);
+    };
+
     return (
-        <div className="relative h-[calc(100vh-140px)] -m-8 overflow-hidden rounded-[2.5rem] bg-slate-100 border border-slate-200 shadow-inner">
-            {/* Edge-to-Edge Maps Background */}
-            <div className="absolute inset-0 z-0">
-                <Map 
-                    fullScreen={false}
-                    markers={mapMarkers} 
-                    routes={mapRoutes} 
-                    className="h-full w-full"
-                />
-                <div className="absolute bottom-6 left-[26rem] bg-white/95 backdrop-blur-md p-4 rounded-2xl shadow-xl border border-slate-200 z-10">
-                    <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-3">Fleet Insight</h4>
-                    <div className="grid grid-cols-2 gap-x-4 gap-y-2">
-                        <div className="flex items-center gap-2">
-                            <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-sm" />
-                            <span className="text-[10px] font-black text-slate-800 uppercase">Available</span>
+        <div className="space-y-6">
+            {/* Top Dispatch Header Bar */}
+            <div className="bg-white p-5 sm:p-6 rounded-[2rem] border border-slate-200/90 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                    <div className="flex items-center gap-3 flex-wrap">
+                        <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">Real-Time Dispatch</h1>
+                        <span className="inline-flex items-center gap-1.5 bg-red-50 text-red-600 border border-red-200 text-[10px] font-black px-3 py-1 rounded-full tracking-wider uppercase">
+                            <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse" />
+                            LIVE TELEMETRY
+                        </span>
+                    </div>
+                    <p className="text-slate-500 font-semibold text-sm mt-1">
+                        Monitor live rides, driver positions, and active routes across Liberia without overlap.
+                    </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            fetchRides();
+                            fetchStats();
+                            fetchDrivers();
+                        }}
+                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-3 rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center gap-2"
+                    >
+                        <RefreshCcw size={15} /> Refresh
+                    </button>
+                    {userRole === "SUPER_ADMIN" && (
+                        <button
+                            onClick={() => setIsClearModalOpen(true)}
+                            className="bg-red-50 text-red-600 border border-red-200 px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-wider hover:bg-red-600 hover:text-white transition-all shadow-sm flex items-center gap-2"
+                        >
+                            <ShieldAlert size={16} /> Data Mgmt
+                        </button>
+                    )}
+                    <button
+                        onClick={() => setIsManualModalOpen(true)}
+                        className="bg-yellow-400 text-black px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-wider hover:bg-yellow-300 transition-all shadow-md flex items-center gap-2"
+                    >
+                        <Phone size={16} /> Call to Dispatch
+                    </button>
+                </div>
+            </div>
+
+            {/* Clean KPI Summary Strip (Never clips or overlaps map) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white p-5 rounded-[1.75rem] border border-slate-200/90 shadow-sm flex flex-col justify-between gap-3">
+                    <div className="flex justify-between items-center gap-2">
+                        <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-100 flex items-center justify-center shrink-0">
+                            <Activity size={20} className="text-red-600" />
                         </div>
-                        <div className="flex items-center gap-2">
-                            <div className="w-2.5 h-2.5 rounded-full bg-red-500 shadow-sm" />
-                            <span className="text-[10px] font-black text-slate-800 uppercase">On Trip</span>
+                        <span className="text-[10px] font-black uppercase text-red-600 bg-red-50 px-2.5 py-1 rounded-full border border-red-100">
+                            Active Queue
+                        </span>
+                    </div>
+                    <div>
+                        <h3 className="text-2xl xl:text-3xl font-black text-slate-900 tracking-tight tabular-nums">
+                            {stats?.pendingRides ?? pendingRidesCount}
+                        </h3>
+                        <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-0.5">Pending Rides</p>
+                    </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-[1.75rem] border border-slate-200/90 shadow-sm flex flex-col justify-between gap-3">
+                    <div className="flex justify-between items-center gap-2">
+                        <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0">
+                            <Compass size={20} className="text-blue-600" />
                         </div>
+                        <span className="text-[10px] font-black uppercase text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-100">
+                            Live Grid
+                        </span>
+                    </div>
+                    <div>
+                        <h3 className="text-2xl xl:text-3xl font-black text-slate-900 tracking-tight tabular-nums">
+                            {drivers.length > 0 ? onlineDriversCount : (stats?.activeDrivers || 0)}
+                            <span className="text-sm font-bold text-slate-400 ml-1.5">/ {drivers.length}</span>
+                        </h3>
+                        <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-0.5">Drivers Online</p>
+                    </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-[1.75rem] border border-slate-200/90 shadow-sm flex flex-col justify-between gap-3">
+                    <div className="flex justify-between items-center gap-2">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
+                            <Navigation size={20} className="text-indigo-600" />
+                        </div>
+                        <span className="text-[10px] font-black uppercase text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-100">
+                            In Transit
+                        </span>
+                    </div>
+                    <div>
+                        <h3 className="text-2xl xl:text-3xl font-black text-slate-900 tracking-tight tabular-nums">
+                            {activeTripsCount}
+                        </h3>
+                        <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-0.5">Active Trips</p>
+                    </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-[1.75rem] border border-slate-200/90 shadow-sm flex flex-col justify-between gap-3">
+                    <div className="flex justify-between items-center gap-2">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0">
+                            <DollarSign size={20} className="text-emerald-600" />
+                        </div>
+                        <span className="text-[10px] font-black uppercase text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-100">
+                            Total Shift
+                        </span>
+                    </div>
+                    <div className="min-w-0">
+                        <h3 className="text-2xl xl:text-3xl font-black text-emerald-700 tracking-tight tabular-nums truncate" title={formatUSD(stats?.totalRevenue || 0)}>
+                            {formatUSD(stats?.totalRevenue || 0)}
+                        </h3>
+                        <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-0.5">Gross Revenue</p>
                     </div>
                 </div>
             </div>
 
-            <div className="relative z-10 flex flex-col h-full gap-6 p-8 pointer-events-none">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pointer-events-auto bg-white/90 backdrop-blur-md p-6 rounded-3xl border border-slate-200/80 shadow-lg">
-                    <div>
-                        <h1 className="text-3xl font-black text-slate-900 tracking-tight">Real-Time Dispatch</h1>
-                        <p className="text-slate-500 font-bold text-sm">Monitor live rides and fleet distribution across Liberia.</p>
-                    </div>
-                    <div className="flex gap-3">
-                        {userRole === "SUPER_ADMIN" && (
-                            <button onClick={() => setIsClearModalOpen(true)} className="bg-red-50 text-red-600 border border-red-200 px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-wider hover:bg-red-600 hover:text-white transition-all shadow-sm flex items-center gap-2">
-                                <ShieldAlert size={18} /> Data Mgmt
+            {/* Primary Dispatch Workspace: Side-by-Side Queue + Dedicated Unobstructed Map */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                {/* Dedicated Live Map Panel (Ordered first when expanded so map leads clearly) */}
+                <div
+                    ref={mapSectionRef}
+                    className={`${isLiveMapOpen ? "lg:col-span-12 order-1" : "lg:col-span-7 xl:col-span-8 lg:order-2"} bg-white rounded-[2rem] border border-slate-200/90 shadow-sm flex flex-col overflow-hidden`}
+                >
+                    {/* Map Toolbar & Legend (Kept cleanly outside the map viewport) */}
+                    <div className="px-5 py-4 border-b border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 flex-wrap">
+                            <div className="w-9 h-9 rounded-xl bg-slate-900 text-yellow-400 flex items-center justify-center shrink-0">
+                                <MapIcon size={18} />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">Live Fleet &amp; Movement Map</h2>
+                                    <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        <Radio size={11} className="animate-pulse" />
+                                        {driversWithGpsCount} GPS Active
+                                    </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-[10px] font-black uppercase text-slate-500">
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-emerald-500" /> Available
+                                    </span>
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-indigo-600" /> On Trip
+                                    </span>
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-red-500" /> Offline / Busy
+                                    </span>
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-black" /> Pickup
+                                    </span>
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-xs bg-slate-900" /> Dropoff
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            {(focusedDriverId || focusedRideId) && (
+                                <button
+                                    type="button"
+                                    onClick={handleClearFocus}
+                                    className="px-3 py-1.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 text-[10px] font-black uppercase tracking-wider transition-all"
+                                >
+                                    Show All Fleet
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setShowOfflineOnMap(prev => !prev)}
+                                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
+                                    showOfflineOnMap
+                                        ? "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                                        : "bg-slate-900 text-white border-slate-900"
+                                }`}
+                            >
+                                {showOfflineOnMap ? "All With GPS" : "Online Only"}
                             </button>
-                        )}
-                        <button onClick={() => setIsManualModalOpen(true)} className="bg-yellow-400 text-black px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-wider hover:bg-yellow-300 transition-all shadow-lg flex items-center gap-2">
-                            <Phone size={18} /> Call to Dispatch
-                        </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsLiveMapOpen(prev => !prev)}
+                                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                            >
+                                {isLiveMapOpen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                                {isLiveMapOpen ? "Standard View" : "Expand Map"}
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Completely Unobstructed Live Map Canvas */}
+                    <div className={`relative w-full ${isLiveMapOpen ? "h-[680px]" : "h-[520px] lg:h-[580px]"} bg-slate-100`}>
+                        <Map
+                            fullScreen={false}
+                            markers={mapMarkers}
+                            routes={mapRoutes}
+                            onMarkerClick={handleMarkerClick}
+                            className="h-full w-full rounded-none"
+                        />
+                    </div>
+
+                    {/* Slim Status Footer Below Map */}
+                    <div className="px-5 py-2.5 bg-slate-50/90 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
+                        <div>
+                            {focusedDriver ? (
+                                <span className="text-slate-900">
+                                    Tracking Driver: <strong className="font-black">{focusedDriver.name}</strong> ({focusedDriver.vehicle}{focusedDriver.licensePlate ? ` • ${focusedDriver.licensePlate}` : ""})
+                                </span>
+                            ) : focusedRide ? (
+                                <span className="text-slate-900">
+                                    Tracking Ride: <strong className="font-black">{focusedRide.originAddress}</strong> &rarr; <strong className="font-black">{focusedRide.destAddress}</strong>
+                                </span>
+                            ) : driversWithGpsCount === 0 && visibleMapRides.length === 0 ? (
+                                <span>Centered on Monrovia, Liberia &bull; Live vehicle markers appear automatically when drivers broadcast GPS coordinates.</span>
+                            ) : (
+                                <span>Showing {visibleMapDrivers.length} vehicle markers and {mapRoutes.length} active routes &bull; Click any marker on the map to inspect.</span>
+                            )}
+                        </div>
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                            Auto-Sync 4s
+                        </span>
                     </div>
                 </div>
 
-                <div className="flex-1 flex gap-6 min-h-0 pointer-events-none">
-                    <div className="w-96 bg-white rounded-[2.5rem] border border-slate-200 shadow-2xl flex flex-col overflow-hidden pointer-events-auto">
-                        <div className="p-6 border-b border-slate-100 bg-slate-50/70">
-                            <div className="flex items-center justify-between">
-                                <h2 className="text-xl font-black text-slate-900 tracking-tight">Incoming Requests</h2>
-                                <span className="bg-red-600 text-white text-[10px] font-black px-3 py-1 rounded-full animate-pulse tracking-wider">LIVE</span>
+                {/* Incoming & Active Dispatch Queue */}
+                <div className={`${isLiveMapOpen ? "lg:col-span-12 order-2 h-[420px]" : "lg:col-span-5 xl:col-span-4 lg:order-1 h-[620px] lg:h-auto lg:max-h-[680px]"} bg-white rounded-[2rem] border border-slate-200/90 shadow-sm flex flex-col overflow-hidden`}>
+                    <div className="p-5 border-b border-slate-100 bg-slate-50/70 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <div>
+                                <h2 className="text-lg font-black text-slate-900 tracking-tight">Incoming Requests</h2>
+                                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                                    {filteredRides.length} {filter === "ALL" ? "total" : filter.toLowerCase()} &bull; {pendingRidesCount} pending
+                                </p>
                             </div>
+                            <span className="bg-red-600 text-white text-[10px] font-black px-3 py-1 rounded-full animate-pulse tracking-wider">
+                                LIVE
+                            </span>
                         </div>
-                        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                            {rides.length === 0 ? (
-                                <div className="text-center py-16 px-4">
-                                    <p className="text-slate-400 font-bold text-xs uppercase tracking-widest">No active requests</p>
-                                </div>
-                            ) : [...rides].sort((a, b) => (b.sosAlert ? 1 : 0) - (a.sosAlert ? 1 : 0)).map(ride => (
-                                <div key={ride.id} className={`p-5 rounded-[2rem] border-2 transition-all cursor-pointer relative shadow-sm ${
-                                    ride.sosAlert
-                                        ? "border-red-600 bg-red-100/70 shadow-red-200 animate-pulse"
-                                        : ride.status === "REQUESTED"
-                                        ? "border-red-500 bg-red-50/40"
-                                        : "border-slate-100 bg-white hover:border-slate-300"
-                                }`}>
-                                    <div className="flex justify-between items-start mb-3">
-                                        <div>
-                                            <p className="font-black text-slate-900 text-base">{ride.guestName || ride.rider?.name || "Guest"}</p>
+
+                        <div className="grid grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
+                            {(["ALL", "REQUESTED", "ACTIVE", "COMPLETED"] as const).map(tab => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    onClick={() => setFilter(tab)}
+                                    className={`py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                                        filter === tab
+                                            ? "bg-white text-slate-900 shadow-sm"
+                                            : "text-slate-500 hover:text-slate-900"
+                                    }`}
+                                >
+                                    {tab === "REQUESTED" ? "Pending" : tab}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                        {filteredRides.length === 0 ? (
+                            <div className="h-full min-h-[220px] rounded-[1.5rem] border-2 border-dashed border-slate-200 bg-slate-50/60 flex flex-col items-center justify-center text-center px-6 py-10">
+                                <MapPin size={28} className="text-slate-300 mb-2" />
+                                <p className="text-slate-600 font-black text-xs uppercase tracking-widest">No {filter === "ALL" ? "active" : filter.toLowerCase()} requests</p>
+                                <p className="text-slate-400 text-xs font-medium mt-1">
+                                    New app or telephone dispatch bookings will appear here immediately.
+                                </p>
+                            </div>
+                        ) : filteredRides.map(ride => {
+                            const hasCoords = Boolean((ride.originLat && ride.originLng) || (ride.destLat && ride.destLng));
+                            const isFocused = focusedRideId === ride.id;
+                            return (
+                                <div
+                                    key={ride.id}
+                                    className={`p-4 rounded-[1.5rem] border-2 transition-all relative shadow-sm ${
+                                        ride.sosAlert
+                                            ? "border-red-600 bg-red-100/70 shadow-red-200 animate-pulse"
+                                            : isFocused
+                                            ? "border-slate-900 bg-yellow-50/50"
+                                            : ride.status === "REQUESTED"
+                                            ? "border-red-500 bg-red-50/30"
+                                            : "border-slate-100 bg-white hover:border-slate-300"
+                                    }`}
+                                >
+                                    <div className="flex justify-between items-start gap-2 mb-2.5">
+                                        <div className="min-w-0">
+                                            <p className="font-black text-slate-900 text-sm truncate">{ride.guestName || ride.rider?.name || "Guest"}</p>
                                             <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{ride.rider ? "APP USER" : "GUEST"}</p>
                                         </div>
-                                        <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase border ${
-                                            ride.sosAlert 
-                                                ? "bg-red-600 text-white border-red-700 animate-bounce" 
+                                        <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase border shrink-0 ${
+                                            ride.sosAlert
+                                                ? "bg-red-600 text-white border-red-700 animate-bounce"
                                                 : "bg-slate-100 text-slate-700 border-slate-200"
                                         }`}>
                                             {ride.sosAlert ? "🚨 SOS ACTIVE" : ride.status.replace("_", " ")}
                                         </span>
                                     </div>
-                                    <div className="space-y-2 mb-4 text-xs font-bold text-slate-700">
-                                        <div className="flex items-center gap-2"><MapPin size={14} className="text-red-500 shrink-0" /> <span className="truncate">{ride.originAddress}</span></div>
-                                        <div className="flex items-center gap-2"><Navigation size={14} className="text-slate-900 shrink-0" /> <span className="truncate">{ride.destAddress}</span></div>
+
+                                    <div className="space-y-1.5 mb-3 text-xs font-bold text-slate-700">
+                                        <div className="flex items-center gap-2"><MapPin size={13} className="text-red-500 shrink-0" /> <span className="truncate">{ride.originAddress}</span></div>
+                                        <div className="flex items-center gap-2"><Navigation size={13} className="text-slate-900 shrink-0" /> <span className="truncate">{ride.destAddress}</span></div>
                                         {ride.driver?.user?.name && (
                                             <div className="flex items-center gap-2 text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200/70">
                                                 <Car size={13} className="shrink-0" />
@@ -536,135 +912,186 @@ export default function DispatchPage() {
                                             </div>
                                         )}
                                     </div>
-                                    <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-                                        <div className="font-black text-xl text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200/60">${ride.fare?.toFixed(2) || "0.00"}</div>
-                                        <div className="flex items-center gap-2">
-                                            {ride.guestPhone || ride.rider?.phone ? (
+
+                                    <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+                                        <div className="font-black text-base text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200/60 tabular-nums">
+                                            ${ride.fare?.toFixed(2) || "0.00"}
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            {hasCoords && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleFocusRide(ride.id)}
+                                                    title="Focus route on Live Map"
+                                                    className={`p-2 rounded-xl border transition-all ${
+                                                        isFocused
+                                                            ? "bg-slate-900 text-yellow-400 border-slate-900"
+                                                            : "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
+                                                    }`}
+                                                >
+                                                    <Crosshair size={13} />
+                                                </button>
+                                            )}
+                                            {(ride.guestPhone || ride.rider?.phone) && (
                                                 <a
                                                     href={`tel:${ride.guestPhone || ride.rider?.phone}`}
                                                     className="p-2 bg-red-100 hover:bg-red-200 text-red-700 rounded-xl"
                                                     title="Call passenger"
                                                 >
-                                                    <Phone size={14} />
+                                                    <Phone size={13} />
                                                 </a>
-                                            ) : null}
+                                            )}
                                             {ride.status === "REQUESTED" && (
                                                 <>
                                                     {!ride.fare ? (
-                                                        <button onClick={() => openFareModal(ride)} className="px-4 py-2 bg-yellow-400 text-slate-950 rounded-xl font-black text-xs uppercase tracking-wider hover:bg-yellow-300 shadow-sm">Set Fare</button>
+                                                        <button onClick={() => openFareModal(ride)} className="px-3 py-1.5 bg-yellow-400 text-slate-950 rounded-xl font-black text-[11px] uppercase tracking-wider hover:bg-yellow-300 shadow-sm">Set Fare</button>
                                                     ) : (
-                                                        <button onClick={() => openAssignModal(ride)} className="px-4 py-2 bg-slate-950 text-white rounded-xl font-black text-xs uppercase tracking-wider hover:bg-red-600 shadow-sm">Assign</button>
+                                                        <button onClick={() => openAssignModal(ride)} className="px-3 py-1.5 bg-slate-950 text-white rounded-xl font-black text-[11px] uppercase tracking-wider hover:bg-red-600 shadow-sm">Assign</button>
                                                     )}
                                                 </>
                                             )}
                                         </div>
                                     </div>
                                 </div>
-                            ))}
-                        </div>
-                    </div>
-
-                    <div className="flex-1 space-y-6 pointer-events-none flex flex-col">
-                        <div className="grid grid-cols-3 gap-6 pointer-events-auto">
-                            {/* Stat 1: Pending */}
-                            <div className="bg-white p-6 rounded-[2.5rem] border border-slate-200/90 shadow-xl h-44 flex flex-col justify-between hover:shadow-2xl transition-shadow">
-                                <div className="flex justify-between items-center">
-                                    <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-100 flex items-center justify-center">
-                                        <Activity size={24} className="text-red-600" />
-                                    </div>
-                                    <span className="text-[10px] font-black uppercase text-red-600 bg-red-50 px-2.5 py-1 rounded-full border border-red-100">Active Queue</span>
-                                </div>
-                                <div>
-                                    <h3 className="text-4xl font-black text-slate-900 tracking-tight">{stats?.pendingRides || 0}</h3>
-                                    <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-1">Pending Rides</p>
-                                </div>
-                            </div>
-
-                            {/* Stat 2: Available Drivers */}
-                            <div className="bg-white p-6 rounded-[2.5rem] border border-slate-200/90 shadow-xl h-44 flex flex-col justify-between hover:shadow-2xl transition-shadow">
-                                <div className="flex justify-between items-center">
-                                    <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center">
-                                        <Compass size={24} className="text-blue-600" />
-                                    </div>
-                                    <span className="text-[10px] font-black uppercase text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-100">Live Grid</span>
-                                </div>
-                                <div>
-                                    <h3 className="text-4xl font-black text-slate-900 tracking-tight">{stats?.activeDrivers || 0}</h3>
-                                    <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-1">Available Drivers</p>
-                                </div>
-                            </div>
-
-                            {/* Stat 3: Gross Revenue */}
-                            <div className="bg-white p-6 rounded-[2.5rem] border border-slate-200/90 shadow-xl h-44 flex flex-col justify-between hover:shadow-2xl transition-shadow">
-                                <div className="flex justify-between items-center">
-                                    <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center">
-                                        <DollarSign size={24} className="text-emerald-600" />
-                                    </div>
-                                    <span className="text-[10px] font-black uppercase text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-100">Total Shift</span>
-                                </div>
-                                <div>
-                                    <h3 className="text-4xl font-black text-emerald-700 tracking-tight">{formatUSD(stats?.totalRevenue || 0)}</h3>
-                                    <p className="text-xs font-black text-slate-500 uppercase tracking-wider mt-1">Gross Revenue</p>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Live Registered Drivers Info Panel */}
-                        <div className="bg-white p-6 sm:p-8 rounded-[2.5rem] border border-slate-200/90 shadow-xl flex-1 flex flex-col min-h-0 pointer-events-auto">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h2 className="text-xl font-black text-slate-900 tracking-tight">Fleet Drivers Directory</h2>
-                                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-0.5">
-                                        {drivers.length} drivers registered • {drivers.filter(d => d.status === "ONLINE" || d.isOnline).length} online
-                                    </p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => fetchDrivers()}
-                                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
-                                >
-                                    <RefreshCcw size={12} /> Sync Drivers
-                                </button>
-                            </div>
-                            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
-                                {drivers.length === 0 ? (
-                                    <div className="h-full min-h-[140px] bg-slate-50 rounded-[2rem] border-2 border-dashed border-slate-200 flex items-center justify-center p-6 text-center">
-                                        <p className="text-xs font-bold text-slate-500">No drivers loaded yet. Click Sync Drivers to refresh.</p>
-                                    </div>
-                                ) : drivers.map((drv) => (
-                                    <div key={drv.id} className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-3">
-                                        <div className="flex items-center gap-3 min-w-0">
-                                            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center font-black text-xs shrink-0">
-                                                {(drv.name || "D").charAt(0).toUpperCase()}
-                                            </div>
-                                            <div className="min-w-0">
-                                                <div className="flex items-center gap-2 flex-wrap">
-                                                    <p className="text-sm font-black text-slate-900 truncate">{drv.name}</p>
-                                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                                                        drv.status === "ONLINE" || drv.isOnline
-                                                            ? "bg-emerald-100 text-emerald-700"
-                                                            : "bg-slate-200 text-slate-600"
-                                                    }`}>
-                                                        {drv.status === "ONLINE" || drv.isOnline ? "ONLINE" : "OFFLINE"}
-                                                    </span>
-                                                </div>
-                                                <p className="text-[11px] font-semibold text-slate-500 truncate">
-                                                    {drv.vehicle} • {drv.licensePlate || "No Plate"} • {drv.phone || drv.email || "No Contact"}
-                                                </p>
-                                            </div>
-                                        </div>
-                                        <div className="text-right shrink-0">
-                                            <p className="text-xs font-black text-slate-900">
-                                                {Number(drv.walletBalance ?? 0).toFixed(0)} {drv.walletCurrency || "LRD"}
-                                            </p>
-                                            <p className="text-[10px] font-bold text-amber-600">★ {Number(drv.rating ?? 5.0).toFixed(1)}</p>
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
+                            );
+                        })}
                     </div>
                 </div>
+            </div>
+
+            {/* Full-Width Fleet Drivers Directory (Cleanly below Map & Queue) */}
+            <div className="bg-white p-6 rounded-[2rem] border border-slate-200/90 shadow-sm space-y-5">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div>
+                        <h2 className="text-xl font-black text-slate-900 tracking-tight">Fleet Drivers Directory</h2>
+                        <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+                            {drivers.length} drivers registered &bull; {onlineDriversCount} online &bull; {driversWithGpsCount} reporting GPS
+                        </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="relative">
+                            <Search size={14} className="text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                                type="text"
+                                value={driverSearch}
+                                onChange={e => setDriverSearch(e.target.value)}
+                                placeholder="Search driver, plate, vehicle..."
+                                className="pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 outline-none focus:border-slate-900 w-56"
+                            />
+                        </div>
+
+                        <div className="inline-flex bg-slate-100 p-1 rounded-xl">
+                            {(["ALL", "ONLINE", "OFFLINE"] as const).map(statusTab => (
+                                <button
+                                    key={statusTab}
+                                    type="button"
+                                    onClick={() => setDriverStatusFilter(statusTab)}
+                                    className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                                        driverStatusFilter === statusTab
+                                            ? "bg-white text-slate-900 shadow-sm"
+                                            : "text-slate-500 hover:text-slate-900"
+                                    }`}
+                                >
+                                    {statusTab}
+                                </button>
+                            ))}
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => fetchDrivers()}
+                            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all"
+                        >
+                            <RefreshCcw size={12} /> Sync Drivers
+                        </button>
+                    </div>
+                </div>
+
+                {filteredDrivers.length === 0 ? (
+                    <div className="min-h-[120px] bg-slate-50 rounded-[1.5rem] border-2 border-dashed border-slate-200 flex items-center justify-center p-6 text-center">
+                        <p className="text-xs font-bold text-slate-500">
+                            {drivers.length === 0 ? "No drivers loaded yet. Click Sync Drivers to refresh." : "No drivers match the current filter."}
+                        </p>
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                        {filteredDrivers.map((drv) => {
+                            const online = isDriverOnline(drv);
+                            const busy = isDriverBusy(drv);
+                            const hasGps = Boolean(drv.currentLat && drv.currentLng);
+                            const isFocused = focusedDriverId === drv.id || focusedDriverId === drv.driverProfileId;
+                            return (
+                                <div
+                                    key={drv.id}
+                                    className={`p-4 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                                        isFocused
+                                            ? "bg-yellow-50/70 border-slate-900 shadow-sm"
+                                            : "bg-slate-50/80 border-slate-200/80 hover:border-slate-300"
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-3 min-w-0">
+                                        <div className="relative w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-black text-xs shrink-0">
+                                            {(drv.name || "D").charAt(0).toUpperCase()}
+                                            <span
+                                                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                                                    busy ? "bg-indigo-500" : online ? "bg-emerald-500" : "bg-slate-400"
+                                                }`}
+                                            />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <p className="text-sm font-black text-slate-900 truncate">{drv.name}</p>
+                                                <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                                                    busy
+                                                        ? "bg-indigo-100 text-indigo-700"
+                                                        : online
+                                                        ? "bg-emerald-100 text-emerald-700"
+                                                        : "bg-slate-200 text-slate-600"
+                                                }`}>
+                                                    {busy ? "ON TRIP" : online ? "ONLINE" : "OFFLINE"}
+                                                </span>
+                                            </div>
+                                            <p className="text-[11px] font-semibold text-slate-500 truncate mt-0.5">
+                                                {drv.vehicle} &bull; {drv.licensePlate || "No Plate"}
+                                            </p>
+                                            <p className="text-[10px] font-medium text-slate-400 truncate">
+                                                {drv.phone || drv.email || "No Contact"}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                        <p className="text-xs font-black text-slate-900 tabular-nums">
+                                            {Number(drv.walletBalance ?? 0).toFixed(0)} {drv.walletCurrency || "LRD"}
+                                        </p>
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="text-[10px] font-bold text-amber-600">★ {Number(drv.rating ?? 5.0).toFixed(1)}</span>
+                                            {hasGps ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleFocusDriver(drv.id)}
+                                                    className={`px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-all ${
+                                                        isFocused
+                                                            ? "bg-slate-900 text-yellow-400"
+                                                            : "bg-white border border-slate-200 hover:border-slate-900 text-slate-700"
+                                                    }`}
+                                                    title="Locate driver on Live Map"
+                                                >
+                                                    <Crosshair size={11} /> Locate
+                                                </button>
+                                            ) : (
+                                                <span className="text-[9px] font-bold uppercase text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md">
+                                                    No GPS
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             {/* Rapid Phone Call Dispatch Modal */}
