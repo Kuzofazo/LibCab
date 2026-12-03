@@ -25,12 +25,16 @@ export async function GET(req: Request) {
             return NextResponse.json({ offer: null, ride: null });
         }
 
-        // Find first non-expired PENDING offer for this driver
+        // Find first non-expired PENDING offer for a non-archived, active request/assignment
         const offer = await prisma.rideOffer.findFirst({
             where: {
                 driverId: driverProfile.id,
                 status: "PENDING",
                 expiresAt: { gt: new Date() },
+                ride: {
+                    isArchived: false,
+                    status: { in: ["REQUESTED", "ASSIGNED", "PENDING"] },
+                },
             },
             orderBy: { offeredAt: "desc" },
             include: {

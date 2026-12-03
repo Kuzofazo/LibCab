@@ -22,6 +22,7 @@ export async function GET() {
         const ride = await prisma.ride.findFirst({
             where: {
                 driverId: driverProfile.id,
+                isArchived: false,
                 status: { in: ["ACCEPTED", "ASSIGNED"] }
             },
             include: {

@@ -929,8 +929,9 @@ export default function DispatchPage() {
                         <h3 className="text-xl font-bold mb-4 text-red-600 flex items-center gap-2"><ShieldAlert size={20} /> Admin Reset</h3>
                         <form onSubmit={handleClearData} className="space-y-4">
                             <select title="Admin Reset Action Type" className="w-full p-3 border rounded-xl font-bold" value={clearActionType} onChange={e => setClearActionType(e.target.value)}>
-                                <option value="CLEAR_REQUESTS">Clear Stale Requests</option>
-                                <option value="CLEAR_ALL">Wipe Active Data</option>
+                                <option value="CLEAR_REQUESTS">Clear All Requests</option>
+                                <option value="CLEAR_ALL_DRIVERS">Clear All Driver Requests &amp; History</option>
+                                <option value="CLEAR_ALL">Wipe All Ride Requests &amp; History</option>
                             </select>
                             <input type="text" required placeholder="Type 'confirm' to execute" className="w-full p-3 border-2 border-red-50 rounded-xl focus:border-red-600" value={clearConfirmText} onChange={e => setClearConfirmText(e.target.value)} />
                             <div className="flex gap-2">

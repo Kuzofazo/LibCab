@@ -39,6 +39,7 @@ export async function GET(
                 startedAt: true,
                 completedAt: true,
                 sosAlert: true,
+                isArchived: true,
                 stops: {
                     select: {
                         id: true,
@@ -82,8 +83,15 @@ export async function GET(
             }
         });
 
-        if (!ride) {
-            return NextResponse.json({ error: "Ride not found or expired" }, { status: 404 });
+        if (!ride || ride.isArchived) {
+            return NextResponse.json({ error: "Ride not found or expired" }, {
+                status: 404,
+                headers: {
+                    "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                }
+            });
         }
 
         // Sanitize passenger name to protect privacy

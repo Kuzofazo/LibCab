@@ -26,6 +26,7 @@ export async function GET() {
                 status: "PENDING",
                 expiresAt: { gt: now },
                 ride: {
+                    isArchived: false,
                     status: "REQUESTED",
                     driverId: null,
                 },
