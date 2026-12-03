@@ -15,7 +15,18 @@ export async function GET() {
         const drivers = await prisma.user.findMany({
             where: { role: 'DRIVER' },
             include: {
-                driverProfile: true
+                driverProfile: {
+                    include: {
+                        wallet: {
+                            select: {
+                                id: true,
+                                balance: true,
+                                currency: true,
+                                status: true,
+                            }
+                        }
+                    }
+                }
             },
             orderBy: { createdAt: 'desc' }
         });
@@ -37,6 +48,9 @@ export async function GET() {
             joinedDate: new Date(d.createdAt).toLocaleDateString(),
             currentLat: d.driverProfile?.currentLat || null,
             currentLng: d.driverProfile?.currentLng || null,
+            walletBalance: d.driverProfile?.wallet ? Number(d.driverProfile.wallet.balance) : 0,
+            walletCurrency: d.driverProfile?.wallet?.currency || "LRD",
+            walletStatus: d.driverProfile?.wallet?.status || "ACTIVE",
             totalTrips: 0,
             earningsToday: 0
         }));

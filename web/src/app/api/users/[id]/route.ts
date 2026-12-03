@@ -32,7 +32,21 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
                 isActive: true,
                 preferredPaymentMethod: true,
                 createdAt: true,
-                driverProfile: true
+                driverProfile: {
+                    include: {
+                        wallet: {
+                            select: {
+                                id: true,
+                                balance: true,
+                                pendingBalance: true,
+                                currency: true,
+                                status: true,
+                                totalDeposited: true,
+                                totalDeducted: true,
+                            }
+                        }
+                    }
+                }
             }
         });
 
@@ -145,8 +159,20 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
                         vehicleColor: true,
                         licensePlate: true,
                         driverLicense: true,
+                        approvalStatus: true,
                         isOnline: true,
-                        rating: true
+                        rating: true,
+                        wallet: {
+                            select: {
+                                id: true,
+                                balance: true,
+                                pendingBalance: true,
+                                currency: true,
+                                status: true,
+                                totalDeposited: true,
+                                totalDeducted: true,
+                            }
+                        }
                     }
                 }
             }

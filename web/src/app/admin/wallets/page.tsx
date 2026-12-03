@@ -22,10 +22,12 @@ import {
     Minus,
     Eye,
     X,
+    History,
 } from "lucide-react";
 
 type WalletEntry = {
     id: string;
+    hasWallet?: boolean;
     balance: number;
     pendingBalance: number;
     currency: string;
@@ -38,6 +40,10 @@ type WalletEntry = {
     shortfall: number;
     driver: {
         id: string;
+        approvalStatus?: string;
+        isOnline?: boolean;
+        vehicleModel?: string | null;
+        licensePlate?: string | null;
         user: { id: string; name: string; email: string; phone: string };
     };
     transactions: any[];
@@ -46,8 +52,9 @@ type WalletEntry = {
 export default function AdminDriverWalletsPage() {
     const [data, setData] = useState<any>(null);
     const [loading, setLoading] = useState(true);
-    const [filter, setFilter] = useState<"ALL" | "ELIGIBLE" | "INELIGIBLE" | "SUSPENDED">("ALL");
+    const [filter, setFilter] = useState<"ALL" | "ELIGIBLE" | "INELIGIBLE" | "SUSPENDED" | "NO_WALLET">("ALL");
     const [search, setSearch] = useState("");
+    const [bannerMsg, setBannerMsg] = useState<{ success: boolean; text: string } | null>(null);
 
     // Config edit state
     const [editingConfig, setEditingConfig] = useState(false);
@@ -65,6 +72,7 @@ export default function AdminDriverWalletsPage() {
 
     // Transaction detail view
     const [viewingWallet, setViewingWallet] = useState<WalletEntry | null>(null);
+    const [txLoading, setTxLoading] = useState(false);
 
     const getAuthHeaders = useCallback((): HeadersInit => {
         const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
@@ -74,7 +82,10 @@ export default function AdminDriverWalletsPage() {
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
-            const res = await fetch(`/api/admin/wallets?filter=${filter}`, { headers: getAuthHeaders() });
+            const res = await fetch(`/api/admin/wallets?filter=${filter}&limit=200&_t=${Date.now()}`, {
+                cache: "no-store",
+                headers: getAuthHeaders(),
+            });
             if (res.ok) setData(await res.json());
         } catch {}
         finally { setLoading(false); }
@@ -92,6 +103,34 @@ export default function AdminDriverWalletsPage() {
             });
         }
     }, [data?.config]);
+
+    const openAdjustModal = (wallet: WalletEntry, type: "add" | "deduct") => {
+        setAdjustingDriver(wallet);
+        setAdjustType(type);
+        setAdjustMsg(null);
+        setAdjustAmount("");
+        setAdjustNote("");
+    };
+
+    const openTransactionsModal = async (wallet: WalletEntry) => {
+        setViewingWallet(wallet);
+        setTxLoading(true);
+        try {
+            const res = await fetch(`/api/admin/wallets/${encodeURIComponent(wallet.driver.id)}?_t=${Date.now()}`, {
+                cache: "no-store",
+                headers: getAuthHeaders(),
+            });
+            if (res.ok) {
+                const detail = await res.json();
+                setViewingWallet(prev => prev && prev.driver.id === wallet.driver.id ? {
+                    ...prev,
+                    balance: detail.balance ?? prev.balance,
+                    transactions: detail.transactions ?? prev.transactions,
+                } : prev);
+            }
+        } catch {}
+        finally { setTxLoading(false); }
+    };
 
     const handleSaveConfig = async () => {
         setSavingConfig(true);
@@ -116,19 +155,50 @@ export default function AdminDriverWalletsPage() {
     };
 
     const handleAdjust = async () => {
-        if (!adjustingDriver || !adjustAmount || !adjustNote) return;
+        if (!adjustingDriver) return;
+        const parsed = parseFloat(adjustAmount);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            setAdjustMsg({ success: false, text: "Enter a valid positive amount." });
+            return;
+        }
+        if (adjustType === "deduct" && parsed > adjustingDriver.balance) {
+            setAdjustMsg({
+                success: false,
+                text: `Cannot subtract ${parsed.toFixed(2)} LRD: current balance is only ${adjustingDriver.balance.toFixed(2)} LRD.`,
+            });
+            return;
+        }
+
         setAdjusting(true);
         setAdjustMsg(null);
-        const amount = (adjustType === "add" ? 1 : -1) * parseFloat(adjustAmount);
+        const signedAmount = (adjustType === "add" ? 1 : -1) * parsed;
+        const noteToSend = adjustNote.trim() || (adjustType === "add" ? "Added by Super Admin" : "Subtracted by Super Admin");
         try {
             const res = await fetch("/api/admin/wallets", {
                 method: "POST",
                 headers: getAuthHeaders(),
-                body: JSON.stringify({ action: "ADJUST_WALLET", driverProfileId: adjustingDriver.driver.id, amount, note: adjustNote }),
+                body: JSON.stringify({
+                    action: "ADJUST_WALLET",
+                    driverProfileId: adjustingDriver.driver.id,
+                    operation: adjustType === "add" ? "add" : "subtract",
+                    amount: parsed,
+                    note: noteToSend,
+                }),
             });
             const d = await res.json();
-            setAdjustMsg({ success: res.ok && d.success, text: d.message || d.error || "Unknown" });
-            if (res.ok) { fetchData(); setAdjustAmount(""); setAdjustNote(""); }
+            if (res.ok && d.success) {
+                const updatedBal = typeof d.newBalance === "number" ? d.newBalance : Math.max(0, adjustingDriver.balance + signedAmount);
+                setBannerMsg({
+                    success: true,
+                    text: `${adjustingDriver.driver?.user?.name ?? "Driver"}: ${adjustType === "add" ? "+" : "-"}${parsed.toFixed(2)} LRD applied. New balance: ${updatedBal.toFixed(2)} LRD.`,
+                });
+                setAdjustingDriver(null);
+                setAdjustAmount("");
+                setAdjustNote("");
+                await fetchData();
+            } else {
+                setAdjustMsg({ success: false, text: d.error || d.message || "Failed to adjust balance" });
+            }
         } catch { setAdjustMsg({ success: false, text: "Network error" }); }
         finally { setAdjusting(false); }
     };
@@ -159,14 +229,37 @@ export default function AdminDriverWalletsPage() {
         !search ||
         w.driver?.user?.name?.toLowerCase().includes(search.toLowerCase()) ||
         w.driver?.user?.email?.toLowerCase().includes(search.toLowerCase()) ||
-        w.driver?.user?.phone?.includes(search)
+        w.driver?.user?.phone?.includes(search) ||
+        w.driver?.licensePlate?.toLowerCase().includes(search.toLowerCase()) ||
+        w.driver?.vehicleModel?.toLowerCase().includes(search.toLowerCase())
     );
 
     const stats = data?.stats ?? {};
     const config = data?.config ?? {};
+    const parsedAdjustAmount = parseFloat(adjustAmount);
+    const hasValidAdjustAmount = Number.isFinite(parsedAdjustAmount) && parsedAdjustAmount > 0;
+    const projectedBalance = adjustingDriver && hasValidAdjustAmount
+        ? adjustingDriver.balance + (adjustType === "add" ? parsedAdjustAmount : -parsedAdjustAmount)
+        : adjustingDriver?.balance ?? 0;
+    const exceedsAvailable = Boolean(adjustingDriver && adjustType === "deduct" && hasValidAdjustAmount && parsedAdjustAmount > adjustingDriver.balance);
 
     return (
         <div className="space-y-8 animate-in fade-in duration-200">
+
+            {/* Feedback Banner */}
+            {bannerMsg && (
+                <div className={`flex items-center justify-between gap-3 px-5 py-3.5 rounded-2xl text-xs font-bold border ${
+                    bannerMsg.success ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-red-50 border-red-200 text-red-700"
+                }`}>
+                    <div className="flex items-center gap-2">
+                        {bannerMsg.success ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+                        <span>{bannerMsg.text}</span>
+                    </div>
+                    <button onClick={() => setBannerMsg(null)} className="p-1 rounded-full hover:bg-black/5">
+                        <X size={14} />
+                    </button>
+                </div>
+            )}
 
             {/* Header */}
             <div className="flex items-center justify-between flex-wrap gap-4">
@@ -174,7 +267,7 @@ export default function AdminDriverWalletsPage() {
                     <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
                         <Wallet size={24} className="text-emerald-600" /> Driver Wallets
                     </h1>
-                    <p className="text-slate-500 text-xs font-bold mt-1 uppercase tracking-wider">Wallet balances · Minimum requirements · Funding · Deductions</p>
+                    <p className="text-slate-500 text-xs font-bold mt-1 uppercase tracking-wider">Driver balances · Add &amp; subtract funds · Minimum requirements · Audit history</p>
                 </div>
                 <button onClick={fetchData} className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-xs font-black uppercase tracking-wider rounded-2xl hover:bg-slate-700 transition-all">
                     <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
@@ -184,12 +277,12 @@ export default function AdminDriverWalletsPage() {
             {/* Stats Cards */}
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
                 {[
-                    { label: "Total Wallets", value: stats.totalWallets ?? "—", icon: Wallet, color: "bg-slate-900 text-white" },
-                    { label: "Total Balance", value: stats.totalBalance != null ? `${(stats.totalBalance).toFixed(0)} LRD` : "—", icon: DollarSign, color: "bg-emerald-600 text-white" },
+                    { label: "Total Drivers", value: stats.totalDrivers ?? stats.totalWallets ?? "—", icon: Users, color: "bg-slate-900 text-white" },
+                    { label: "Total Balance", value: stats.totalBalance != null ? `${Number(stats.totalBalance).toFixed(2)} LRD` : "—", icon: DollarSign, color: "bg-emerald-600 text-white" },
                     { label: "Eligible Drivers", value: stats.eligibleDrivers ?? "—", icon: CheckCircle2, color: "bg-emerald-50 text-emerald-800" },
                     { label: "Ineligible", value: stats.ineligibleDrivers ?? "—", icon: AlertTriangle, color: "bg-orange-50 text-orange-800" },
                     { label: "Suspended", value: stats.suspendedWallets ?? "—", icon: X, color: "bg-red-50 text-red-800" },
-                    { label: "No Wallet", value: stats.driversWithoutWallets ?? "—", icon: Users, color: "bg-slate-50 text-slate-700" },
+                    { label: "No Wallet", value: stats.driversWithoutWallets ?? "—", icon: Wallet, color: "bg-slate-50 text-slate-700" },
                 ].map(({ label, value, icon: Icon, color }, i) => (
                     <div key={i} className={`${color} rounded-3xl p-4 flex flex-col gap-1`}>
                         <Icon size={16} className="opacity-60" />
@@ -299,12 +392,12 @@ export default function AdminDriverWalletsPage() {
                         <input
                             value={search}
                             onChange={e => setSearch(e.target.value)}
-                            placeholder="Search by name, email, phone..."
+                            placeholder="Search by driver name, email, phone, plate..."
                             className="w-full pl-8 pr-3 py-2 border border-slate-200 rounded-xl text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-400"
                         />
                     </div>
-                    <div className="flex gap-1.5">
-                        {(["ALL", "ELIGIBLE", "INELIGIBLE", "SUSPENDED"] as const).map(f => (
+                    <div className="flex flex-wrap gap-1.5">
+                        {(["ALL", "ELIGIBLE", "INELIGIBLE", "SUSPENDED", "NO_WALLET"] as const).map(f => (
                             <button
                                 key={f}
                                 onClick={() => setFilter(f)}
@@ -312,7 +405,7 @@ export default function AdminDriverWalletsPage() {
                                     filter === f ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                                 }`}
                             >
-                                {f}
+                                {f.replace(/_/g, " ")}
                             </button>
                         ))}
                     </div>
@@ -324,24 +417,42 @@ export default function AdminDriverWalletsPage() {
                         <Loader2 size={24} className="animate-spin text-slate-400" />
                     </div>
                 ) : filteredWallets.length === 0 ? (
-                    <div className="py-16 text-center text-slate-400 text-sm">No wallets found.</div>
+                    <div className="py-16 text-center text-slate-400 text-sm">No drivers matched this filter.</div>
                 ) : (
                     <div className="divide-y divide-slate-100">
                         {filteredWallets.map((wallet: WalletEntry) => (
                             <div key={wallet.id} className="p-4 hover:bg-slate-50 transition-colors">
                                 <div className="flex flex-wrap items-center gap-4">
                                     {/* Driver Info */}
-                                    <div className="flex-1 min-w-[180px]">
-                                        <p className="font-black text-sm text-slate-900">{wallet.driver?.user?.name ?? "Unknown Driver"}</p>
-                                        <p className="text-[10px] text-slate-500 mt-0.5">{wallet.driver?.user?.phone ?? wallet.driver?.user?.email ?? "—"}</p>
+                                    <div className="flex-1 min-w-[200px]">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <p className="font-black text-sm text-slate-900">{wallet.driver?.user?.name ?? "Unknown Driver"}</p>
+                                            {wallet.hasWallet === false && (
+                                                <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                                                    Not Funded Yet
+                                                </span>
+                                            )}
+                                            {wallet.driver?.isOnline && (
+                                                <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                                                    Online
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p className="text-[10px] text-slate-500 mt-0.5">
+                                            {wallet.driver?.user?.phone || wallet.driver?.user?.email || "—"}
+                                            {wallet.driver?.licensePlate ? ` · ${wallet.driver.licensePlate}` : ""}
+                                        </p>
                                     </div>
 
                                     {/* Balance */}
-                                    <div className="text-right min-w-[100px]">
-                                        <p className="font-black text-lg text-slate-900">{wallet.balance.toFixed(2)} <span className="text-xs text-slate-500 font-bold">LRD</span></p>
+                                    <div className="text-right min-w-[120px]">
+                                        <p className="font-black text-lg text-slate-900">
+                                            {Number(wallet.balance).toFixed(2)}{" "}
+                                            <span className="text-xs text-slate-500 font-bold">{wallet.currency || "LRD"}</span>
+                                        </p>
                                         {!wallet.eligible && (
                                             <p className="text-[9px] font-black text-orange-600">
-                                                Needs {wallet.shortfall.toFixed(2)} LRD more
+                                                Needs {Number(wallet.shortfall).toFixed(2)} LRD more
                                             </p>
                                         )}
                                     </div>
@@ -360,34 +471,42 @@ export default function AdminDriverWalletsPage() {
 
                                     {/* Funded / Deducted */}
                                     <div className="flex gap-3 text-[10px] font-bold">
-                                        <span className="text-emerald-600 flex items-center gap-0.5">
-                                            <TrendingUp size={10} /> {wallet.totalDeposited.toFixed(0)} LRD
+                                        <span className="text-emerald-600 flex items-center gap-0.5" title="Total Credited">
+                                            <TrendingUp size={10} /> {Number(wallet.totalDeposited).toFixed(0)} LRD
                                         </span>
-                                        <span className="text-red-500 flex items-center gap-0.5">
-                                            <TrendingDown size={10} /> {wallet.totalDeducted.toFixed(0)} LRD
+                                        <span className="text-red-500 flex items-center gap-0.5" title="Total Subtracted / Deducted">
+                                            <TrendingDown size={10} /> {Number(wallet.totalDeducted).toFixed(0)} LRD
                                         </span>
                                     </div>
 
                                     {/* Actions */}
-                                    <div className="flex gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                         <button
-                                            onClick={() => { setViewingWallet(wallet); }}
+                                            onClick={() => openAdjustModal(wallet, "add")}
+                                            className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase tracking-wider transition-all shadow-sm"
+                                            title="Add balance to this driver's wallet"
+                                        >
+                                            <Plus size={12} /> Add
+                                        </button>
+                                        <button
+                                            onClick={() => openAdjustModal(wallet, "deduct")}
+                                            disabled={Number(wallet.balance) <= 0}
+                                            className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-600 hover:text-white text-red-600 text-[10px] font-black uppercase tracking-wider transition-all border border-red-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                                            title="Subtract balance from this driver's wallet"
+                                        >
+                                            <Minus size={12} /> Subtract
+                                        </button>
+                                        <button
+                                            onClick={() => openTransactionsModal(wallet)}
                                             className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition-all"
                                             title="View transactions"
                                         >
                                             <Eye size={13} />
                                         </button>
-                                        <button
-                                            onClick={() => { setAdjustingDriver(wallet); setAdjustMsg(null); setAdjustAmount(""); setAdjustNote(""); }}
-                                            className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-all"
-                                            title="Adjust balance"
-                                        >
-                                            <DollarSign size={13} />
-                                        </button>
                                         {wallet.status === "ACTIVE" ? (
                                             <button
                                                 onClick={() => handleWalletStatus(wallet.driver.id, "SUSPEND_WALLET")}
-                                                className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 transition-all"
+                                                className="p-2 rounded-xl bg-slate-100 hover:bg-red-100 text-slate-500 hover:text-red-600 transition-all"
                                                 title="Suspend wallet"
                                             >
                                                 <X size={13} />
@@ -412,12 +531,24 @@ export default function AdminDriverWalletsPage() {
             {/* Adjust Wallet Modal */}
             {adjustingDriver && (
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl p-6 w-full max-w-sm">
-                        <div className="flex items-center justify-between mb-4">
-                            <h3 className="font-black text-sm text-slate-900 uppercase tracking-wider">Adjust Wallet Balance</h3>
-                            <button onClick={() => setAdjustingDriver(null)} className="p-1 rounded-full hover:bg-slate-100"><X size={16} /></button>
+                    <div className="bg-white rounded-3xl shadow-2xl p-6 w-full max-w-md">
+                        <div className="flex items-center justify-between mb-3">
+                            <h3 className="font-black text-sm text-slate-900 uppercase tracking-wider">
+                                {adjustType === "add" ? "Add Driver Balance" : "Subtract Driver Balance"}
+                            </h3>
+                            <button onClick={() => setAdjustingDriver(null)} className="p-1.5 rounded-full hover:bg-slate-100"><X size={16} /></button>
                         </div>
-                        <p className="text-sm font-semibold text-slate-600 mb-4">{adjustingDriver.driver?.user?.name} · Current: <strong>{adjustingDriver.balance.toFixed(2)} LRD</strong></p>
+
+                        <div className="mb-4 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                            <div>
+                                <p className="text-sm font-black text-slate-900">{adjustingDriver.driver?.user?.name || "Driver"}</p>
+                                <p className="text-[11px] text-slate-500">{adjustingDriver.driver?.user?.phone || adjustingDriver.driver?.user?.email}</p>
+                            </div>
+                            <div className="text-right">
+                                <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Current Balance</p>
+                                <p className="text-base font-black text-slate-900">{Number(adjustingDriver.balance).toFixed(2)} {adjustingDriver.currency || "LRD"}</p>
+                            </div>
+                        </div>
 
                         {adjustMsg && (
                             <div className={`mb-3 p-3 rounded-2xl text-[11px] font-semibold ${adjustMsg.success ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>
@@ -428,34 +559,70 @@ export default function AdminDriverWalletsPage() {
                         <div className="space-y-3">
                             <div className="grid grid-cols-2 gap-2">
                                 {(["add", "deduct"] as const).map(t => (
-                                    <button key={t} type="button" onClick={() => setAdjustType(t)}
-                                        className={`py-2 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 transition-all ${
-                                            adjustType === t ? t === "add" ? "bg-emerald-600 text-white" : "bg-red-500 text-white" : "bg-slate-100 text-slate-600"
+                                    <button key={t} type="button" onClick={() => { setAdjustType(t); setAdjustMsg(null); }}
+                                        className={`py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 transition-all ${
+                                            adjustType === t ? t === "add" ? "bg-emerald-600 text-white" : "bg-red-600 text-white" : "bg-slate-100 text-slate-600"
                                         }`}
                                     >
-                                        {t === "add" ? <Plus size={12} /> : <Minus size={12} />} {t === "add" ? "Credit" : "Debit"}
+                                        {t === "add" ? <Plus size={13} /> : <Minus size={13} />} {t === "add" ? "Add (+)" : "Subtract (-)"}
                                     </button>
                                 ))}
                             </div>
+
+                            {/* Quick Amount Presets */}
+                            <div className="flex flex-wrap gap-1.5">
+                                {(adjustType === "add" ? [200, 500, 1000, 2000, 5000] : [200, 500, 1000, 2000]).map(preset => (
+                                    <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() => setAdjustAmount(String(preset))}
+                                        className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                                    >
+                                        {adjustType === "add" ? `+${preset}` : `-${preset}`}
+                                    </button>
+                                ))}
+                                {adjustType === "deduct" && adjustingDriver.balance > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setAdjustAmount(String(adjustingDriver.balance))}
+                                        className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-red-50 hover:bg-red-100 text-red-700 transition-colors"
+                                    >
+                                        Max ({Number(adjustingDriver.balance).toFixed(0)})
+                                    </button>
+                                )}
+                            </div>
+
                             <input
                                 type="number" min="0.01" step="0.01" placeholder="Amount (LRD)"
                                 value={adjustAmount} onChange={e => setAdjustAmount(e.target.value)}
-                                className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                className="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             />
                             <input
-                                type="text" placeholder="Reason / admin note (required)"
+                                type="text" placeholder="Reason / Super Admin note (optional)"
                                 value={adjustNote} onChange={e => setAdjustNote(e.target.value)}
-                                className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                className="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             />
+
+                            {hasValidAdjustAmount && (
+                                <div className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between ${
+                                    exceedsAvailable ? "bg-red-50 text-red-700 border border-red-200" : "bg-slate-50 text-slate-700 border border-slate-200"
+                                }`}>
+                                    <span>{exceedsAvailable ? "Insufficient balance" : "Projected New Balance"}</span>
+                                    <span className="font-black">
+                                        {exceedsAvailable ? `Max ${Number(adjustingDriver.balance).toFixed(2)} LRD` : `${projectedBalance.toFixed(2)} ${adjustingDriver.currency || "LRD"}`}
+                                    </span>
+                                </div>
+                            )}
+
                             <button
                                 onClick={handleAdjust}
-                                disabled={adjusting || !adjustAmount || !adjustNote}
-                                className={`w-full py-2.5 text-[11px] font-black uppercase tracking-wider rounded-xl flex items-center justify-center gap-2 transition-all ${
-                                    adjustType === "add" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-500 hover:bg-red-600"
+                                disabled={adjusting || !hasValidAdjustAmount || exceedsAvailable}
+                                className={`w-full py-3 text-[11px] font-black uppercase tracking-wider rounded-xl flex items-center justify-center gap-2 transition-all ${
+                                    adjustType === "add" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-600 hover:bg-red-700"
                                 } text-white disabled:opacity-50`}
                             >
                                 {adjusting ? <Loader2 size={13} className="animate-spin" /> : adjustType === "add" ? <Plus size={13} /> : <Minus size={13} />}
-                                {adjusting ? "Processing..." : `${adjustType === "add" ? "Credit" : "Debit"} Wallet`}
+                                {adjusting ? "Updating Balance..." : adjustType === "add" ? "Confirm Add Balance" : "Confirm Subtract Balance"}
                             </button>
                         </div>
                     </div>
@@ -468,13 +635,19 @@ export default function AdminDriverWalletsPage() {
                     <div className="bg-white rounded-3xl shadow-2xl p-6 w-full max-w-xl max-h-[80vh] overflow-hidden flex flex-col">
                         <div className="flex items-center justify-between mb-4 shrink-0">
                             <div>
-                                <h3 className="font-black text-sm text-slate-900 uppercase tracking-wider">Transaction History</h3>
-                                <p className="text-xs text-slate-500 mt-0.5">{viewingWallet.driver?.user?.name} · {viewingWallet.balance.toFixed(2)} LRD</p>
+                                <h3 className="font-black text-sm text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                                    <History size={15} className="text-emerald-600" /> Transaction History
+                                </h3>
+                                <p className="text-xs text-slate-500 mt-0.5">{viewingWallet.driver?.user?.name} · Balance: <strong>{Number(viewingWallet.balance).toFixed(2)} LRD</strong></p>
                             </div>
                             <button onClick={() => setViewingWallet(null)} className="p-2 rounded-full hover:bg-slate-100"><X size={16} /></button>
                         </div>
                         <div className="overflow-y-auto flex-1 space-y-2 pr-1">
-                            {viewingWallet.transactions.length === 0 ? (
+                            {txLoading ? (
+                                <div className="flex items-center justify-center py-8">
+                                    <Loader2 size={20} className="animate-spin text-slate-400" />
+                                </div>
+                            ) : viewingWallet.transactions.length === 0 ? (
                                 <p className="text-center text-slate-400 text-sm py-8">No transactions found.</p>
                             ) : viewingWallet.transactions.map((tx: any) => (
                                 <div key={tx.id} className="flex items-start gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-100">

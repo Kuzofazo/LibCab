@@ -1,12 +1,24 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { 
     Search, Edit, Trash, Ban, 
     UserPlus, Download, CheckCircle, Loader2,
-    Car, User as UserIcon, Phone, Mail, CreditCard, ShieldCheck, RefreshCw
+    Car, User as UserIcon, Phone, Mail, CreditCard, ShieldCheck, RefreshCw,
+    Wallet, Plus, Minus, X
 } from "lucide-react";
 import { useRouter } from "next/navigation";
+
+interface DriverWalletSummary {
+    id: string;
+    balance: number;
+    pendingBalance?: number;
+    currency: string;
+    status: string;
+    totalDeposited?: number;
+    totalDeducted?: number;
+}
 
 interface DriverProfile {
     id: string;
@@ -15,6 +27,7 @@ interface DriverProfile {
     vehicleColor: string | null;
     licensePlate: string | null;
     driverLicense: string | null;
+    wallet?: DriverWalletSummary | null;
 }
 
 interface User {
@@ -54,6 +67,14 @@ export default function UsersPage() {
     const [isEditing, setIsEditing] = useState(false);
     const [selectedUser, setSelectedUser] = useState<User | null>(null);
     const [currentTab, setCurrentTab] = useState<"ALL" | "DRIVER" | "RIDER">("ALL");
+
+    // Driver Wallet Adjustment Modal State (Super Admin)
+    const [walletModalUser, setWalletModalUser] = useState<User | null>(null);
+    const [walletAdjustOp, setWalletAdjustOp] = useState<"add" | "subtract">("add");
+    const [walletAdjustAmount, setWalletAdjustAmount] = useState("");
+    const [walletAdjustNote, setWalletAdjustNote] = useState("");
+    const [isAdjustingWallet, setIsAdjustingWallet] = useState(false);
+    const [walletAdjustError, setWalletAdjustError] = useState<string | null>(null);
 
     // Form State
     const [formData, setFormData] = useState({
@@ -273,6 +294,97 @@ export default function UsersPage() {
         setIsDeleteModalOpen(true);
     };
 
+    const openWalletModal = (user: User, op: "add" | "subtract") => {
+        if (!isSuperAdmin) return;
+        setWalletModalUser(user);
+        setWalletAdjustOp(op);
+        setWalletAdjustAmount("");
+        setWalletAdjustNote("");
+        setWalletAdjustError(null);
+    };
+
+    const handleWalletAdjust = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!walletModalUser || isAdjustingWallet) return;
+
+        const parsedAmount = parseFloat(walletAdjustAmount);
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+            setWalletAdjustError("Please enter a valid positive amount.");
+            return;
+        }
+
+        const currentBalance = Number(walletModalUser.driverProfile?.wallet?.balance ?? 0);
+        if (walletAdjustOp === "subtract" && parsedAmount > currentBalance) {
+            setWalletAdjustError(`Cannot subtract ${parsedAmount.toFixed(2)} LRD: current balance is only ${currentBalance.toFixed(2)} LRD.`);
+            return;
+        }
+
+        setIsAdjustingWallet(true);
+        setWalletAdjustError(null);
+        try {
+            const token = localStorage.getItem("token");
+            const driverProfileId = walletModalUser.driverProfile?.id || walletModalUser.id;
+            const res = await fetch("/api/admin/wallets", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    action: "ADJUST_WALLET",
+                    driverProfileId,
+                    operation: walletAdjustOp,
+                    amount: parsedAmount,
+                    note: walletAdjustNote.trim() || (walletAdjustOp === "add" ? "Added by Super Admin" : "Subtracted by Super Admin"),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                setWalletAdjustError(data.error || "Failed to adjust wallet balance");
+                return;
+            }
+
+            const newBalance = typeof data.newBalance === "number"
+                ? data.newBalance
+                : Math.max(0, currentBalance + (walletAdjustOp === "add" ? parsedAmount : -parsedAmount));
+
+            setUsers(prev => prev.map(u => {
+                if (u.id !== walletModalUser.id) return u;
+                const prevProfile = u.driverProfile || {
+                    id: driverProfileId,
+                    vehicleType: null,
+                    vehicleModel: null,
+                    vehicleColor: null,
+                    licensePlate: null,
+                    driverLicense: null,
+                };
+                return {
+                    ...u,
+                    driverProfile: {
+                        ...prevProfile,
+                        wallet: {
+                            id: prevProfile.wallet?.id || `wallet_${driverProfileId}`,
+                            currency: prevProfile.wallet?.currency || "LRD",
+                            status: prevProfile.wallet?.status || "ACTIVE",
+                            balance: newBalance,
+                        },
+                    },
+                };
+            }));
+
+            showToast(
+                `${walletModalUser.name || walletModalUser.email}: ${walletAdjustOp === "add" ? "+" : "-"}${parsedAmount.toFixed(2)} LRD. New balance: ${newBalance.toFixed(2)} LRD.`,
+                "success"
+            );
+            setWalletModalUser(null);
+            fetchUsers();
+        } catch {
+            setWalletAdjustError("Network error while adjusting driver balance");
+        } finally {
+            setIsAdjustingWallet(false);
+        }
+    };
+
     const confirmDelete = async () => {
         if (!selectedUser || isDeleting) return;
         setIsDeleting(true);
@@ -367,13 +479,22 @@ export default function UsersPage() {
                         <span>{isSyncing ? "Syncing..." : "Sync Database"}</span>
                     </button>
                     {isSuperAdmin && (
-                        <button
-                            onClick={handleOpenCreate}
-                            className="flex items-center gap-2 px-6 py-3 bg-[#042a22] text-white rounded-xl font-bold hover:bg-emerald-900 transition-all shadow-lg shadow-emerald-500/20 active:scale-95"
-                        >
-                            <UserPlus size={20} />
-                            Create New User
-                        </button>
+                        <>
+                            <Link
+                                href="/admin/wallets"
+                                className="flex items-center gap-2 px-4 py-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl font-bold hover:bg-emerald-100 transition-all shadow-sm"
+                            >
+                                <Wallet size={18} />
+                                <span>Driver Wallets</span>
+                            </Link>
+                            <button
+                                onClick={handleOpenCreate}
+                                className="flex items-center gap-2 px-6 py-3 bg-[#042a22] text-white rounded-xl font-bold hover:bg-emerald-900 transition-all shadow-lg shadow-emerald-500/20 active:scale-95"
+                            >
+                                <UserPlus size={20} />
+                                Create New User
+                            </button>
+                        </>
                     )}
                 </div>
             </div>
@@ -480,13 +601,14 @@ export default function UsersPage() {
                                 <th className="px-6 py-4">Contact Info</th>
                                 <th className="px-6 py-4">Role & Status</th>
                                 <th className="px-6 py-4">Vehicle / Payment</th>
+                                <th className="px-6 py-4">Wallet Balance</th>
                                 {isSuperAdmin && <th className="px-6 py-4 text-right">Actions</th>}
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 font-medium">
                             {filteredUsers.length === 0 ? (
                                 <tr>
-                                    <td colSpan={5} className="py-20 text-center">
+                                    <td colSpan={isSuperAdmin ? 6 : 5} className="py-20 text-center">
                                         {fetchError ? (
                                             <div className="flex flex-col items-center justify-center gap-3">
                                                 <Ban className="text-red-400" size={32} />
@@ -578,6 +700,49 @@ export default function UsersPage() {
                                                 <div className="text-xs flex items-center gap-1 font-bold text-gray-600 uppercase">
                                                     <CreditCard size={13} /> {user.preferredPaymentMethod || "NONE"}
                                                 </div>
+                                            )}
+                                        </td>
+                                        <td className="px-6 py-4">
+                                            {user.role === 'DRIVER' ? (
+                                                <div className="space-y-1.5">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <Wallet size={13} className={Number(user.driverProfile?.wallet?.balance ?? 0) > 0 ? "text-emerald-600" : "text-gray-400"} />
+                                                        <span className="font-black text-sm text-gray-900">
+                                                            {Number(user.driverProfile?.wallet?.balance ?? 0).toFixed(2)}{" "}
+                                                            <span className="text-[10px] font-bold text-gray-500">
+                                                                {user.driverProfile?.wallet?.currency || "LRD"}
+                                                            </span>
+                                                        </span>
+                                                        {user.driverProfile?.wallet?.status === "SUSPENDED" && (
+                                                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                                                                Suspended
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {isSuperAdmin && (
+                                                        <div className="flex items-center gap-1">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openWalletModal(user, "add")}
+                                                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-black uppercase tracking-wider transition-all border border-emerald-200"
+                                                                title="Add balance"
+                                                            >
+                                                                <Plus size={11} /> Add
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openWalletModal(user, "subtract")}
+                                                                disabled={Number(user.driverProfile?.wallet?.balance ?? 0) <= 0}
+                                                                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-600 text-red-600 hover:text-white text-[10px] font-black uppercase tracking-wider transition-all border border-red-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                                                                title="Subtract balance"
+                                                            >
+                                                                <Minus size={11} /> Subtract
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ) : (
+                                                <span className="text-xs text-gray-300">—</span>
                                             )}
                                         </td>
                                         {isSuperAdmin && (
@@ -874,6 +1039,127 @@ export default function UsersPage() {
                                 {isDeleting ? <><Loader2 size={16} className="animate-spin" /> Deleting...</> : "Yes, Delete"}
                             </button>
                         </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Driver Wallet Balance Adjustment Modal (Super Admin) */}
+            {walletModalUser && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-6 animate-in fade-in zoom-in-95 duration-200">
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-base font-black text-gray-900 uppercase tracking-wider">
+                                {walletAdjustOp === "add" ? "Add Driver Balance" : "Subtract Driver Balance"}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setWalletModalUser(null)}
+                                className="p-1.5 rounded-full hover:bg-gray-100 text-gray-500"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+
+                        <div className="mb-4 p-3.5 rounded-2xl bg-gray-50 border border-gray-200 flex items-center justify-between">
+                            <div>
+                                <p className="text-sm font-black text-gray-900">{walletModalUser.name || walletModalUser.email}</p>
+                                <p className="text-xs text-gray-500">{walletModalUser.phone || walletModalUser.email}</p>
+                            </div>
+                            <div className="text-right">
+                                <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">Current Balance</p>
+                                <p className="text-base font-black text-gray-900">
+                                    {Number(walletModalUser.driverProfile?.wallet?.balance ?? 0).toFixed(2)}{" "}
+                                    {walletModalUser.driverProfile?.wallet?.currency || "LRD"}
+                                </p>
+                            </div>
+                        </div>
+
+                        {walletAdjustError && (
+                            <div className="mb-3 p-3 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+                                {walletAdjustError}
+                            </div>
+                        )}
+
+                        <form onSubmit={handleWalletAdjust} className="space-y-3">
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => { setWalletAdjustOp("add"); setWalletAdjustError(null); }}
+                                    className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                                        walletAdjustOp === "add" ? "bg-emerald-600 text-white" : "bg-gray-100 text-gray-600"
+                                    }`}
+                                >
+                                    <Plus size={13} /> Add (+)
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setWalletAdjustOp("subtract"); setWalletAdjustError(null); }}
+                                    className={`py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                                        walletAdjustOp === "subtract" ? "bg-red-600 text-white" : "bg-gray-100 text-gray-600"
+                                    }`}
+                                >
+                                    <Minus size={13} /> Subtract (-)
+                                </button>
+                            </div>
+
+                            <div>
+                                <label className="block text-[10px] font-black uppercase tracking-wider text-gray-500 mb-1">
+                                    Amount ({walletModalUser.driverProfile?.wallet?.currency || "LRD"})
+                                </label>
+                                <input
+                                    type="number"
+                                    min="0.01"
+                                    step="0.01"
+                                    required
+                                    placeholder="e.g. 500"
+                                    value={walletAdjustAmount}
+                                    onChange={(e) => setWalletAdjustAmount(e.target.value)}
+                                    className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl font-bold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-[10px] font-black uppercase tracking-wider text-gray-500 mb-1">
+                                    Reason / Note (Optional)
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="Reason / admin note"
+                                    value={walletAdjustNote}
+                                    onChange={(e) => setWalletAdjustNote(e.target.value)}
+                                    className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl font-semibold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                            </div>
+
+                            {Number.isFinite(parseFloat(walletAdjustAmount)) && parseFloat(walletAdjustAmount) > 0 && (
+                                <div className="px-3.5 py-2.5 rounded-xl bg-gray-50 border border-gray-200 text-xs font-bold flex items-center justify-between">
+                                    <span>New Balance</span>
+                                    <span className="font-black text-gray-900">
+                                        {(
+                                            Number(walletModalUser.driverProfile?.wallet?.balance ?? 0) +
+                                            (walletAdjustOp === "add" ? parseFloat(walletAdjustAmount) : -parseFloat(walletAdjustAmount))
+                                        ).toFixed(2)}{" "}
+                                        {walletModalUser.driverProfile?.wallet?.currency || "LRD"}
+                                    </span>
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                disabled={isAdjustingWallet}
+                                className={`w-full py-3 rounded-xl text-xs font-black uppercase tracking-wider text-white flex items-center justify-center gap-2 transition-all disabled:opacity-50 ${
+                                    walletAdjustOp === "add" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-600 hover:bg-red-700"
+                                }`}
+                            >
+                                {isAdjustingWallet ? (
+                                    <><Loader2 size={14} className="animate-spin" /> Updating...</>
+                                ) : walletAdjustOp === "add" ? (
+                                    <><Plus size={14} /> Confirm Add Balance</>
+                                ) : (
+                                    <><Minus size={14} /> Confirm Subtract Balance</>
+                                )}
+                            </button>
+                        </form>
                     </div>
                 </div>
             )}

@@ -143,6 +143,47 @@ function writeStoredData(data: StoredData) {
     }
 }
 
+export class WalletAdjustmentError extends Error {
+    statusCode: number;
+    constructor(message: string, statusCode: number = 400) {
+        super(message);
+        this.name = "WalletAdjustmentError";
+        this.statusCode = statusCode;
+    }
+}
+
+async function resolveDriverProfileId(driverIdOrUserId: string): Promise<string> {
+    if (!isDbOnline()) return driverIdOrUserId;
+    try {
+        const profile = await prisma.driverProfile?.findFirst?.({
+            where: {
+                OR: [{ id: driverIdOrUserId }, { userId: driverIdOrUserId }],
+            },
+            select: { id: true },
+        });
+        if (profile?.id) return profile.id;
+
+        const driverUser = await prisma.user?.findUnique?.({
+            where: { id: driverIdOrUserId },
+            select: { id: true, role: true },
+        });
+        if (driverUser && driverUser.role === "DRIVER" && prisma.driverProfile?.create) {
+            const createdProfile = await prisma.driverProfile.create({
+                data: {
+                    userId: driverUser.id,
+                    approvalStatus: "APPROVED",
+                    isOnline: false,
+                },
+                select: { id: true },
+            });
+            return createdProfile.id;
+        }
+    } catch {
+        // Fall through to caller-provided identifier
+    }
+    return driverIdOrUserId;
+}
+
 // ─── Database DDL Schema Ensure ──────────────────────────────────────────────
 
 let schemaChecked = false;
@@ -309,8 +350,9 @@ export async function ensureDriverWallet(driverProfileId: string, driverInfo?: {
     // 1. Try DB first if online
     if (isDbOnline()) {
         try {
+            const resolvedDriverId = await resolveDriverProfileId(driverProfileId);
             const existing = await prisma.driverWallet.findUnique({
-                where: { driverId: driverProfileId },
+                where: { driverId: resolvedDriverId },
             });
             if (existing) {
                 markDbSuccess();
@@ -322,23 +364,41 @@ export async function ensureDriverWallet(driverProfileId: string, driverInfo?: {
                 };
             }
 
-            const created = await prisma.driverWallet.create({
-                data: {
-                    id: `wallet_${driverProfileId}`,
-                    driverId: driverProfileId,
-                    balance: 0,
-                    pendingBalance: 0,
-                    currency: "LRD",
-                    status: "ACTIVE",
-                },
-            });
-            markDbSuccess();
-            return {
-                ...created,
-                status: created.status as any,
-                createdAt: created.createdAt.toISOString(),
-                updatedAt: created.updatedAt.toISOString(),
-            };
+            try {
+                const created = await prisma.driverWallet.create({
+                    data: {
+                        id: `wallet_${resolvedDriverId}`,
+                        driverId: resolvedDriverId,
+                        balance: 0,
+                        pendingBalance: 0,
+                        currency: "LRD",
+                        status: "ACTIVE",
+                    },
+                });
+                markDbSuccess();
+                return {
+                    ...created,
+                    status: created.status as any,
+                    createdAt: created.createdAt.toISOString(),
+                    updatedAt: created.updatedAt.toISOString(),
+                };
+            } catch (createErr: any) {
+                if (createErr?.code === "P2002") {
+                    const raced = await prisma.driverWallet.findUnique({
+                        where: { driverId: resolvedDriverId },
+                    });
+                    if (raced) {
+                        markDbSuccess();
+                        return {
+                            ...raced,
+                            status: raced.status as any,
+                            createdAt: raced.createdAt.toISOString(),
+                            updatedAt: raced.updatedAt.toISOString(),
+                        };
+                    }
+                }
+                throw createErr;
+            }
         } catch {
             markDbFailed();
         }
@@ -385,8 +445,9 @@ export async function getDriverWallet(driverProfileId: string): Promise<{
     // Try DB if online
     if (isDbOnline()) {
         try {
+            const resolvedDriverId = await resolveDriverProfileId(driverProfileId);
             const wallet = await prisma.driverWallet.findUnique({
-                where: { driverId: driverProfileId },
+                where: { driverId: resolvedDriverId },
                 include: {
                     transactions: {
                         orderBy: { createdAt: "desc" },
@@ -769,27 +830,120 @@ export async function refundRideDeposit(rideId: string, reason?: string): Promis
 export interface AdminAdjustmentOptions {
     driverProfileId: string;
     amount: number;         // Positive = credit, Negative = debit
-    note: string;
+    note?: string;
     adminUserId: string;
 }
 
 export async function adminAdjustWallet(opts: AdminAdjustmentOptions): Promise<TransactionRecord> {
     const { driverProfileId, amount, note, adminUserId } = opts;
-    if (amount === 0) throw new Error("Adjustment amount cannot be zero");
+    if (!Number.isFinite(amount) || amount === 0) {
+        throw new WalletAdjustmentError("Adjustment amount must be a non-zero number", 400);
+    }
+
+    const cleanNote =
+        typeof note === "string" && note.trim().length > 0
+            ? note.trim()
+            : amount > 0
+                ? "Balance added by Super Admin"
+                : "Balance subtracted by Super Admin";
+    const auditNote = `[Admin: ${adminUserId}] ${cleanNote}`;
+
+    if (isDbOnline()) {
+        try {
+            await ensureDriverWalletSchema();
+            const resolvedDriverId = await resolveDriverProfileId(driverProfileId);
+            const ensuredWallet = await ensureDriverWallet(resolvedDriverId);
+
+            if (prisma.$transaction) {
+                const txRecord = await prisma.$transaction(async (tx) => {
+                    const fresh = await tx.driverWallet.findUnique({
+                        where: { id: ensuredWallet.id },
+                    });
+                    if (!fresh) {
+                        throw new WalletAdjustmentError("Driver wallet not found", 404);
+                    }
+
+                    const balanceBefore = Number(fresh.balance);
+                    const delta = Number(amount);
+                    const rawAfter = balanceBefore + delta;
+                    if (delta < 0 && rawAfter < 0) {
+                        throw new WalletAdjustmentError(
+                            `Cannot subtract ${Math.abs(delta).toFixed(2)} LRD: current balance is only ${balanceBefore.toFixed(2)} LRD.`,
+                            400
+                        );
+                    }
+
+                    const balanceAfter = Math.round(rawAfter * 100) / 100;
+                    const absAmount = Math.round(Math.abs(delta) * 100) / 100;
+
+                    await tx.driverWallet.update({
+                        where: { id: fresh.id },
+                        data: {
+                            balance: balanceAfter,
+                            ...(delta > 0
+                                ? { totalDeposited: { increment: absAmount } }
+                                : { totalDeducted: { increment: absAmount } }),
+                            updatedAt: new Date(),
+                        },
+                    });
+
+                    return tx.walletTransaction.create({
+                        data: {
+                            id: `TXN-WAL-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+                            walletId: fresh.id,
+                            type: delta > 0 ? "CREDIT" : "DEBIT",
+                            category: "ADMIN_ADJUSTMENT",
+                            amount: absAmount,
+                            balanceBefore,
+                            balanceAfter,
+                            currency: fresh.currency || "LRD",
+                            provider: "ADMIN",
+                            status: "SUCCESS",
+                            note: auditNote,
+                        },
+                    });
+                });
+
+                markDbSuccess();
+                return {
+                    ...txRecord,
+                    type: txRecord.type as any,
+                    category: txRecord.category as any,
+                    status: txRecord.status as any,
+                    createdAt:
+                        txRecord.createdAt instanceof Date
+                            ? txRecord.createdAt.toISOString()
+                            : String(txRecord.createdAt),
+                };
+            }
+        } catch (err: any) {
+            if (err instanceof WalletAdjustmentError) {
+                throw err;
+            }
+            markDbFailed();
+        }
+    }
 
     const data = readStoredData();
-    let wallet = data.wallets.find(w => w.driverId === driverProfileId || w.id === driverProfileId);
+    let wallet = data.wallets.find(w => w.driverId === driverProfileId || w.id === driverProfileId || w.driverUserId === driverProfileId);
     if (!wallet) {
         wallet = await ensureDriverWallet(driverProfileId);
         data.wallets.push(wallet);
     }
 
-    const balanceBefore = wallet.balance;
-    const balanceAfter = Math.max(0, balanceBefore + amount);
+    const balanceBefore = Number(wallet.balance);
+    if (amount < 0 && balanceBefore + amount < 0) {
+        throw new WalletAdjustmentError(
+            `Cannot subtract ${Math.abs(amount).toFixed(2)} LRD: current balance is only ${balanceBefore.toFixed(2)} LRD.`,
+            400
+        );
+    }
+    const balanceAfter = Math.round((balanceBefore + amount) * 100) / 100;
+    const absAmount = Math.round(Math.abs(amount) * 100) / 100;
 
     wallet.balance = balanceAfter;
-    if (amount > 0) wallet.totalDeposited = (wallet.totalDeposited || 0) + amount;
-    else wallet.totalDeducted = (wallet.totalDeducted || 0) + Math.abs(amount);
+    if (amount > 0) wallet.totalDeposited = (wallet.totalDeposited || 0) + absAmount;
+    else wallet.totalDeducted = (wallet.totalDeducted || 0) + absAmount;
     wallet.updatedAt = new Date().toISOString();
 
     const newTx: TransactionRecord = {
@@ -797,29 +951,18 @@ export async function adminAdjustWallet(opts: AdminAdjustmentOptions): Promise<T
         walletId: wallet.id,
         type: amount > 0 ? "CREDIT" : "DEBIT",
         category: "ADMIN_ADJUSTMENT",
-        amount: Math.abs(amount),
+        amount: absAmount,
         balanceBefore,
         balanceAfter,
         currency: wallet.currency,
         provider: "ADMIN",
         status: "SUCCESS",
-        note: `[Admin: ${adminUserId}] ${note}`,
+        note: auditNote,
         createdAt: new Date().toISOString(),
     };
 
     data.transactions.unshift(newTx);
     writeStoredData(data);
-
-    // Also update DB if online
-    if (isDbOnline()) {
-        try {
-            await prisma.$executeRawUnsafe(`
-                UPDATE "DriverWallet"
-                SET "balance" = $1, "updatedAt" = NOW()
-                WHERE "id" = $2 OR "driverId" = $3
-            `, balanceAfter, wallet.id, driverProfileId);
-        } catch {}
-    }
 
     return newTx;
 }
@@ -827,21 +970,28 @@ export async function adminAdjustWallet(opts: AdminAdjustmentOptions): Promise<T
 // ─── Wallet Status (Suspend / Activate) ──────────────────────────────────────
 
 export async function setWalletStatus(driverProfileId: string, status: "ACTIVE" | "SUSPENDED" | "FROZEN"): Promise<boolean> {
+    if (isDbOnline()) {
+        try {
+            await ensureDriverWalletSchema();
+            const resolvedDriverId = await resolveDriverProfileId(driverProfileId);
+            await ensureDriverWallet(resolvedDriverId);
+            await prisma.driverWallet.update({
+                where: { driverId: resolvedDriverId },
+                data: { status, updatedAt: new Date() },
+            });
+            markDbSuccess();
+            return true;
+        } catch {
+            markDbFailed();
+        }
+    }
+
     const data = readStoredData();
-    const wallet = data.wallets.find(w => w.driverId === driverProfileId || w.id === driverProfileId);
+    const wallet = data.wallets.find(w => w.driverId === driverProfileId || w.id === driverProfileId || w.driverUserId === driverProfileId);
     if (wallet) {
         wallet.status = status;
         wallet.updatedAt = new Date().toISOString();
         writeStoredData(data);
-    }
-
-    if (isDbOnline()) {
-        try {
-            await prisma.driverWallet.update({
-                where: { driverId: driverProfileId },
-                data: { status },
-            }).catch(() => {});
-        } catch {}
     }
 
     return true;
@@ -861,13 +1011,134 @@ export async function calculateRideDeposit(fare?: number | null): Promise<number
 
 export async function listAllWallets(filter: string = "ALL", search: string = "") {
     const config = await getWalletConfig();
+
+    const applyFilterAndSearch = (entries: any[]) => {
+        let filtered = entries;
+        if (filter === "ELIGIBLE") filtered = filtered.filter(w => w.eligible);
+        if (filter === "INELIGIBLE") filtered = filtered.filter(w => !w.eligible);
+        if (filter === "SUSPENDED") filtered = filtered.filter(w => w.status !== "ACTIVE");
+        if (filter === "NO_WALLET") filtered = filtered.filter(w => w.hasWallet === false);
+
+        if (search) {
+            const s = search.toLowerCase();
+            filtered = filtered.filter(w =>
+                (w.driver?.user?.name || "").toLowerCase().includes(s) ||
+                (w.driver?.user?.email || "").toLowerCase().includes(s) ||
+                (w.driver?.user?.phone || "").includes(s) ||
+                (w.driver?.licensePlate || "").toLowerCase().includes(s) ||
+                (w.driver?.vehicleModel || "").toLowerCase().includes(s)
+            );
+        }
+        return filtered;
+    };
+
+    if (isDbOnline()) {
+        try {
+            await ensureDriverWalletSchema();
+            const driverUsers = await prisma.user.findMany({
+                where: {
+                    OR: [{ role: "DRIVER" }, { driverProfile: { isNot: null } }],
+                },
+                select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    phone: true,
+                    role: true,
+                    isActive: true,
+                    createdAt: true,
+                    driverProfile: {
+                        include: {
+                            wallet: {
+                                include: {
+                                    transactions: {
+                                        orderBy: { createdAt: "desc" },
+                                        take: 15,
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                orderBy: { createdAt: "desc" },
+            });
+
+            markDbSuccess();
+
+            const allEntries = driverUsers.map((u) => {
+                const dp = u.driverProfile;
+                const w = dp?.wallet || null;
+                const balance = w ? Number(w.balance) : 0;
+                const walletStatus = w?.status || "ACTIVE";
+                const hasWallet = Boolean(w);
+                const isEligible = walletStatus === "ACTIVE" && balance >= config.minBalance;
+
+                return {
+                    id: w?.id || `pending_wallet_${dp?.id || u.id}`,
+                    hasWallet,
+                    balance,
+                    pendingBalance: w ? Number(w.pendingBalance) : 0,
+                    currency: w?.currency || "LRD",
+                    status: walletStatus,
+                    totalDeposited: w ? Number(w.totalDeposited) : 0,
+                    totalDeducted: w ? Number(w.totalDeducted) : 0,
+                    createdAt: (w?.createdAt || u.createdAt).toISOString(),
+                    updatedAt: (w?.updatedAt || u.createdAt).toISOString(),
+                    eligible: isEligible,
+                    shortfall: Math.max(0, config.minBalance - balance),
+                    driver: {
+                        id: dp?.id || u.id,
+                        approvalStatus: dp?.approvalStatus || "APPROVED",
+                        isOnline: Boolean(dp?.isOnline),
+                        vehicleModel: dp?.vehicleModel || null,
+                        licensePlate: dp?.licensePlate || null,
+                        user: {
+                            id: u.id,
+                            name: u.name || u.email || "Driver",
+                            email: u.email || "",
+                            phone: u.phone || "",
+                        },
+                    },
+                    transactions: (w?.transactions || []).map((t) => ({
+                        ...t,
+                        createdAt: t.createdAt instanceof Date ? t.createdAt.toISOString() : String(t.createdAt),
+                    })),
+                };
+            });
+
+            const driversWithoutWallets = allEntries
+                .filter(w => !w.hasWallet)
+                .map(w => ({ id: w.driver.id, user: w.driver.user }));
+
+            const stats = {
+                totalWallets: allEntries.filter(w => w.hasWallet).length,
+                totalDrivers: allEntries.length,
+                totalBalance: allEntries.reduce((s, w) => s + w.balance, 0),
+                eligibleDrivers: allEntries.filter(w => w.eligible).length,
+                ineligibleDrivers: allEntries.filter(w => !w.eligible).length,
+                suspendedWallets: allEntries.filter(w => w.status !== "ACTIVE").length,
+                driversWithoutWallets: driversWithoutWallets.length,
+            };
+
+            return {
+                wallets: applyFilterAndSearch(allEntries),
+                driversWithoutWallets,
+                stats,
+                config,
+            };
+        } catch {
+            markDbFailed();
+        }
+    }
+
     const data = readStoredData();
 
-    let wallets = data.wallets.map(w => {
+    const allMapped = data.wallets.map(w => {
         const txs = data.transactions.filter(t => t.walletId === w.id);
         const isEligible = w.status === "ACTIVE" && w.balance >= config.minBalance;
         return {
             id: w.id,
+            hasWallet: true,
             balance: w.balance,
             pendingBalance: w.pendingBalance,
             currency: w.currency,
@@ -880,6 +1151,10 @@ export async function listAllWallets(filter: string = "ALL", search: string = ""
             shortfall: Math.max(0, config.minBalance - w.balance),
             driver: {
                 id: w.driverId,
+                approvalStatus: "APPROVED",
+                isOnline: false,
+                vehicleModel: w.vehicleModel || null,
+                licensePlate: w.licensePlate || null,
                 user: {
                     id: w.driverUserId || w.driverId,
                     name: w.driverName || "Driver",
@@ -887,35 +1162,23 @@ export async function listAllWallets(filter: string = "ALL", search: string = ""
                     phone: w.driverPhone || "",
                 },
             },
-            transactions: txs.slice(0, 10),
+            transactions: txs.slice(0, 15),
         };
     });
 
-    if (filter === "ELIGIBLE") wallets = wallets.filter(w => w.eligible);
-    if (filter === "INELIGIBLE") wallets = wallets.filter(w => !w.eligible);
-    if (filter === "SUSPENDED") wallets = wallets.filter(w => w.status !== "ACTIVE");
-
-    if (search) {
-        const s = search.toLowerCase();
-        wallets = wallets.filter(w =>
-            w.driver.user.name.toLowerCase().includes(s) ||
-            w.driver.user.email.toLowerCase().includes(s) ||
-            w.driver.user.phone.includes(s)
-        );
-    }
-
-    const allWallets = data.wallets;
     const stats = {
-        totalWallets: allWallets.length,
-        totalBalance: allWallets.reduce((s, w) => s + w.balance, 0),
-        eligibleDrivers: allWallets.filter(w => w.status === "ACTIVE" && w.balance >= config.minBalance).length,
-        ineligibleDrivers: allWallets.filter(w => w.status !== "ACTIVE" || w.balance < config.minBalance).length,
-        suspendedWallets: allWallets.filter(w => w.status !== "ACTIVE").length,
+        totalWallets: allMapped.length,
+        totalDrivers: allMapped.length,
+        totalBalance: allMapped.reduce((s, w) => s + w.balance, 0),
+        eligibleDrivers: allMapped.filter(w => w.eligible).length,
+        ineligibleDrivers: allMapped.filter(w => !w.eligible).length,
+        suspendedWallets: allMapped.filter(w => w.status !== "ACTIVE").length,
         driversWithoutWallets: 0,
     };
 
     return {
-        wallets,
+        wallets: applyFilterAndSearch(allMapped),
+        driversWithoutWallets: [],
         stats,
         config,
     };
