@@ -34,9 +34,17 @@ export default function AnnouncementsPage() {
         fetchAnnouncements();
     }, []);
 
+    const getAuthHeaders = (): HeadersInit => {
+        const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+        return {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+        };
+    };
+
     const fetchAnnouncements = async () => {
         try {
-            const res = await fetch("/api/admin/announcements");
+            const res = await fetch("/api/admin/announcements", { headers: getAuthHeaders() });
             const data = await res.json();
             setAnnouncements(Array.isArray(data) ? data : []);
         } catch (error) {
@@ -50,7 +58,7 @@ export default function AnnouncementsPage() {
         try {
             const res = await fetch("/api/admin/announcements", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: getAuthHeaders(),
                 body: JSON.stringify(newAnn),
             });
             if (res.ok) {

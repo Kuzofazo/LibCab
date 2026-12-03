@@ -5,8 +5,10 @@ import { memoryCache } from "@/lib/cache";
 
 const RECENT_RIDES_KEY = "admin_recent_rides";
 
-// Lightweight endpoint: returns only the 4 most recent rides for the dashboard
-// Much faster than GET /api/rides which returns all rides with full includes
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
+// Lightweight endpoint: returns the 6 most recent rides for the dashboard
 export async function GET() {
     try {
         const user = await verifyJWT();
@@ -14,25 +16,37 @@ export async function GET() {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
-        const cached = memoryCache.get<object[]>(RECENT_RIDES_KEY);
-        if (cached) return NextResponse.json(cached);
-
         const rides = await prisma.ride.findMany({
             where: { isArchived: false },
             select: {
                 id: true,
                 status: true,
+                fare: true,
+                guestName: true,
                 createdAt: true,
                 originAddress: true,
                 destAddress: true,
-                rider: { select: { name: true } },
+                rider: { select: { name: true, phone: true } },
+                driver: {
+                    select: {
+                        id: true,
+                        vehicleModel: true,
+                        licensePlate: true,
+                        user: { select: { name: true, phone: true } },
+                    },
+                },
             },
             orderBy: { createdAt: "desc" },
-            take: 4,
+            take: 6,
         });
 
-        memoryCache.set(RECENT_RIDES_KEY, rides, 15);
-        return NextResponse.json(rides);
+        memoryCache.set(RECENT_RIDES_KEY, rides, 5);
+        return NextResponse.json(rides, {
+            headers: {
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+            },
+        });
     } catch (error) {
         console.error("Recent rides error (using fallback):", error);
         return NextResponse.json([]);

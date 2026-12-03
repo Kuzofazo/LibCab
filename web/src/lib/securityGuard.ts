@@ -25,8 +25,12 @@ const blockedIps = new Map<string, { blockedUntil: number; reason: string }>();
 // Brute-force attempt counters: key -> { count, windowStart }
 const failedAttempts = new Map<string, { count: number; windowStart: number }>();
 
+// Cooldown deduplication for incident logging/broadcasts (5 minutes per IP + attackType)
+const recentIncidents = new Map<string, number>();
+const INCIDENT_COOLDOWN_MS = 5 * 60 * 1000;
+
 // Threat Detection RegEx Signatures
-const SQL_INJECTION_PATTERN = /(\b(SELECT|UNION|INSERT|DELETE|UPDATE|DROP|ALTER|EXEC|XP_CMDSHELL|BENCHMARK|SLEEP)\b|--|\/\*|\*\/|;\s*--|'\s*OR\s*'\d+'='|\bOR\s+1\s*=\s*1\b)/i;
+const SQL_INJECTION_PATTERN = /((\bUNION\s+(ALL\s+)?SELECT\b|\bSELECT\s+.+\s+FROM\b|\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bDROP\s+(TABLE|DATABASE)\b|\bALTER\s+TABLE\b|\bUPDATE\s+\w+\s+SET\b|\bXP_CMDSHELL\b|\bBENCHMARK\s*\(|\bSLEEP\s*\()|\/\*|\*\/|;\s*--|'\s*OR\s*'\d+'='|\bOR\s+1\s*=\s*1\b)/i;
 const XSS_PATTERN = /(<script\b[^>]*>|javascript:\s*|data:text\/html|onload\s*=|onerror\s*=|onclick\s*=|eval\s*\(|alert\s*\()/i;
 const PATH_TRAVERSAL_PATTERN = /(\.\.\/|\.\.\\|%2e%2e%2f|%2e%2e\/|\/etc\/passwd|win\.ini|boot\.ini|\.env|\.git\/HEAD)/i;
 const COMMAND_INJECTION_PATTERN = /(;|\||`|\$\(|\$\{)\s*(cat|ls|sh|bash|cmd|powershell|curl|wget|nc|chmod|rm)\b/i;
@@ -172,6 +176,13 @@ export async function reportSecurityIntrusion(incident: SecurityIncident): Promi
             blockedUntil: Date.now() + 15 * 60 * 1000,
             reason: incident.attackType
         });
+
+        const dedupeKey = `${incident.ip}:${incident.attackType}`;
+        const lastReportedAt = recentIncidents.get(dedupeKey) || 0;
+        if (Date.now() - lastReportedAt < INCIDENT_COOLDOWN_MS) {
+            return;
+        }
+        recentIncidents.set(dedupeKey, Date.now());
 
         const details = {
             ip: incident.ip,

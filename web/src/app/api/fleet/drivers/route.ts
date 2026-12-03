@@ -4,26 +4,22 @@ import { memoryCache } from "@/lib/cache";
 
 const FLEET_DRIVERS_CACHE_KEY = "fleet_drivers_all";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: Request) {
     try {
         const { searchParams } = new URL(req.url);
         const vehicleType = searchParams.get("vehicleType");
-        const status = searchParams.get("status"); // "ALL", "AVAILABLE", "ON_TRIP"
+        const status = searchParams.get("status"); // "ALL", "AVAILABLE", "ON_TRIP", "OFFLINE", "ALL_REGISTERED"
+        const includeOffline = searchParams.get("includeOffline") === "true" || status === "OFFLINE" || status === "ALL_REGISTERED";
         const query = searchParams.get("q")?.trim().toLowerCase() || "";
 
-        // Only cache completely unfiltered requests (absorbs burst of concurrent polls)
-        const isUnfiltered = (!vehicleType || vehicleType === "ALL") && (!status || status === "ALL") && !query;
-        if (isUnfiltered) {
-            const cached = memoryCache.get<{ stats: any; drivers: any[] }>(FLEET_DRIVERS_CACHE_KEY);
-            if (cached) return NextResponse.json(cached);
-        }
-
-        // Query ONLY active/online drivers (isOnline === true)
+        // Query drivers (online by default, or all registered when includeOffline requested)
         const onlineDrivers = await prisma.user.findMany({
             where: {
                 role: "DRIVER",
                 driverProfile: {
-                    isOnline: true,
+                    ...(!includeOffline ? { isOnline: true } : {}),
                     ...(vehicleType && vehicleType !== "ALL" ? { vehicleType } : {}),
                     ...(query ? {
                         OR: [
@@ -74,12 +70,16 @@ export async function GET(req: Request) {
         const mappedDrivers = onlineDrivers.map((d) => {
             const profile = d.driverProfile;
             const activeRide = profile?.rides?.[0] || null;
-            const driverStatus = activeRide ? "ON_TRIP" : "AVAILABLE";
+            const driverStatus = !profile?.isOnline
+                ? "OFFLINE"
+                : activeRide
+                    ? "ON_TRIP"
+                    : "AVAILABLE";
 
             return {
                 id: d.id,
                 driverProfileId: profile?.id,
-                name: d.name || "Driver",
+                name: d.name || d.email || "Driver",
                 email: d.email,
                 phone: d.phone || "N/A",
                 vehicleModel: profile?.vehicleModel || "Standard Sedan",
@@ -87,10 +87,11 @@ export async function GET(req: Request) {
                 vehicleType: profile?.vehicleType || "CAR",
                 licensePlate: profile?.licensePlate || "LB-CAB-000",
                 driverLicense: profile?.driverLicense || "N/A",
+                approvalStatus: profile?.approvalStatus || "PENDING",
                 imei: profile?.imei || `DRV-${d.id.slice(-6).toUpperCase()}`,
                 deviceId: profile?.deviceId || "N/A",
                 status: driverStatus,
-                isOnline: true,
+                isOnline: Boolean(profile?.isOnline),
                 rating: profile?.rating || 5.0,
                 reviewCount: profile?.reviewCount || 0,
                 currentLat: profile?.currentLat || 6.3156,
@@ -113,26 +114,33 @@ export async function GET(req: Request) {
             };
         });
 
-        // Optional status filtering (e.g. AVAILABLE vs ON_TRIP)
-        const filtered = (status && status !== "ALL")
+        // Optional status filtering (e.g. AVAILABLE vs ON_TRIP vs OFFLINE)
+        const filtered = (status && status !== "ALL" && status !== "ALL_REGISTERED")
             ? mappedDrivers.filter(d => d.status === status)
             : mappedDrivers;
 
+        const onlineList = mappedDrivers.filter(d => d.isOnline);
         const stats = {
-            totalOnline: mappedDrivers.length,
-            available: mappedDrivers.filter(d => d.status === "AVAILABLE").length,
-            onTrip: mappedDrivers.filter(d => d.status === "ON_TRIP").length,
-            averageSpeed: mappedDrivers.length > 0
-                ? (mappedDrivers.reduce((acc, curr) => acc + (curr.speed || 0), 0) / mappedDrivers.length)
+            totalOnline: onlineList.length,
+            totalRegistered: mappedDrivers.length,
+            available: onlineList.filter(d => d.status === "AVAILABLE").length,
+            onTrip: onlineList.filter(d => d.status === "ON_TRIP").length,
+            averageSpeed: onlineList.length > 0
+                ? (onlineList.reduce((acc, curr) => acc + (curr.speed || 0), 0) / onlineList.length)
                 : 0
         };
 
         const result = { stats, drivers: filtered };
-        if (isUnfiltered) {
-            memoryCache.set(FLEET_DRIVERS_CACHE_KEY, result, 5); // 5 s TTL — absorbs burst polling
+        if (!includeOffline && !vehicleType && !status && !query) {
+            memoryCache.set(FLEET_DRIVERS_CACHE_KEY, result, 5);
         }
 
-        return NextResponse.json(result);
+        return NextResponse.json(result, {
+            headers: {
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+            },
+        });
     } catch (error: unknown) {
         console.error("Fleet drivers API error:", error);
         const message = error instanceof Error ? error.message : "Unknown error";

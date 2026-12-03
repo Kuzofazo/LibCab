@@ -63,6 +63,29 @@ export default function AdminNotificationListener() {
     const soundEnabledRef = useRef(true);
     const processedIdsRef = useRef<Set<string>>(new Set());
 
+    const isAlarmDismissed = (alarmKey: string) => {
+        try {
+            if (typeof window === "undefined") return false;
+            const raw = sessionStorage.getItem("africab_dismissed_alarms");
+            const ids: string[] = raw ? JSON.parse(raw) : [];
+            return ids.includes(alarmKey);
+        } catch {
+            return false;
+        }
+    };
+
+    const markAlarmDismissed = (alarmKey?: string) => {
+        if (!alarmKey) return;
+        try {
+            if (typeof window === "undefined") return;
+            const raw = sessionStorage.getItem("africab_dismissed_alarms");
+            const ids: string[] = raw ? JSON.parse(raw) : [];
+            if (!ids.includes(alarmKey)) {
+                sessionStorage.setItem("africab_dismissed_alarms", JSON.stringify([alarmKey, ...ids].slice(0, 100)));
+            }
+        } catch { }
+    };
+
     useEffect(() => {
         soundEnabledRef.current = soundEnabled;
     }, [soundEnabled]);
@@ -151,14 +174,19 @@ export default function AdminNotificationListener() {
     };
 
     const pushNotification = (item: NotificationItem) => {
-        setNotifications(prev => [item, ...prev.slice(0, 39)]);
+        setNotifications(prev => {
+            if (prev.some(n => n.id === item.id)) return prev;
+            return [item, ...prev.slice(0, 39)];
+        });
 
         if (item.type === "SECURITY") {
-            setSecurityAlert(item);
-            playNotificationSound("SOS");
+            // Log WAF blocks silently in the notification drawer instead of triggering a loud siren/blocking popup
+            return;
         } else if (item.type === "SOS") {
-            setEmergencySos(item);
-            playNotificationSound("SOS");
+            if (!isAlarmDismissed(item.id)) {
+                setEmergencySos(item);
+                playNotificationSound("SOS");
+            }
         } else {
             setActiveToast(item);
             playNotificationSound(item.type === "REQUEST" ? "REQUEST" : "ACCEPTED");
@@ -191,51 +219,57 @@ export default function AdminNotificationListener() {
 
                     if (eventType === "SECURITY_INTRUSION_ALERT") {
                         const inc = parsed.incident || data;
-                        const notifKey = `sec-${Date.now()}-${inc.ip || ""}`;
-                        pushNotification({
-                            id: notifKey,
-                            type: "SECURITY",
-                            title: "🛑 CYBER INTRUSION ATTEMPT BLOCKED",
-                            message: `${inc.attackType || "Intrusion"} intercepted from ${inc.ip} (${inc.city || "Monrovia"}, ${inc.country || "LR"}). Target: ${inc.attemptedUsername || "System Admin"}`,
-                            details: {
-                                ip: inc.ip,
-                                city: inc.city,
-                                country: inc.country,
-                                region: inc.region,
-                                deviceFingerprint: inc.deviceFingerprint,
-                                attemptedUsername: inc.attemptedUsername,
-                                attackType: inc.attackType,
-                                maliciousPayload: inc.maliciousPayload,
-                                targetUrl: inc.targetUrl,
-                                severity: inc.severity || "CRITICAL"
-                            },
-                            timestamp: new Date(),
-                            read: false
-                        });
+                        const notifKey = `sec-${inc.ip || "unknown"}-${inc.attackType || "ALERT"}`;
+                        if (!processedIdsRef.current.has(notifKey)) {
+                            processedIdsRef.current.add(notifKey);
+                            pushNotification({
+                                id: notifKey,
+                                type: "SECURITY",
+                                title: "Shield WAF Event Logged",
+                                message: `${inc.attackType || "Intrusion"} intercepted from ${inc.ip || "Unknown"} (${inc.city || "Monrovia"}, ${inc.country || "LR"}).`,
+                                details: {
+                                    ip: inc.ip,
+                                    city: inc.city,
+                                    country: inc.country,
+                                    region: inc.region,
+                                    deviceFingerprint: inc.deviceFingerprint,
+                                    attemptedUsername: inc.attemptedUsername,
+                                    attackType: inc.attackType,
+                                    maliciousPayload: inc.maliciousPayload,
+                                    targetUrl: inc.targetUrl,
+                                    severity: inc.severity || "CRITICAL"
+                                },
+                                timestamp: new Date(),
+                                read: true
+                            });
+                        }
                     } else if (eventType === "SOS_ALERT") {
-                        const notifKey = `sos-${rideId}-${Date.now()}`;
-                        pushNotification({
-                            id: notifKey,
-                            type: "SOS",
-                            title: "🚨 CRITICAL SOS PANIC ALERT",
-                            message: `Emergency signal from ${data.clientName || "Passenger"} in ${data.originAddress || "Monrovia"}!`,
-                            details: {
-                                rideId: data.rideId,
-                                clientName: data.clientName,
-                                clientPhone: data.clientPhone,
-                                driverName: data.driverName,
-                                driverPhone: data.driverPhone,
-                                origin: data.originAddress,
-                                destination: data.destAddress,
-                                vehicleModel: data.vehicleModel,
-                                licensePlate: data.licensePlate,
-                                reason: data.reason,
-                                lat: data.originLat,
-                                lng: data.originLng
-                            },
-                            timestamp: new Date(),
-                            read: false
-                        });
+                        const notifKey = `sos-${rideId}`;
+                        if (!processedIdsRef.current.has(notifKey) && !isAlarmDismissed(notifKey)) {
+                            processedIdsRef.current.add(notifKey);
+                            pushNotification({
+                                id: notifKey,
+                                type: "SOS",
+                                title: "🚨 CRITICAL SOS PANIC ALERT",
+                                message: `Emergency signal from ${data.clientName || "Passenger"} in ${data.originAddress || "Monrovia"}!`,
+                                details: {
+                                    rideId: data.rideId || rideId,
+                                    clientName: data.clientName,
+                                    clientPhone: data.clientPhone,
+                                    driverName: data.driverName,
+                                    driverPhone: data.driverPhone,
+                                    origin: data.originAddress,
+                                    destination: data.destAddress,
+                                    vehicleModel: data.vehicleModel,
+                                    licensePlate: data.licensePlate,
+                                    reason: data.reason,
+                                    lat: data.originLat,
+                                    lng: data.originLng
+                                },
+                                timestamp: new Date(),
+                                read: false
+                            });
+                        }
                     } else if (eventType === "RIDE_REQUESTED" || eventType === "RIDE_CREATED") {
                         const notifKey = `req-${rideId}`;
                         if (!processedIdsRef.current.has(notifKey)) {
@@ -284,12 +318,12 @@ export default function AdminNotificationListener() {
                             });
                         }
                     }
-                } catch (err) {}
+                } catch (err) { }
             };
-        } catch (e) {}
+        } catch (e) { }
 
         // 2. Fallback polling from /api/admin/notifications only if SSE fails or disconnects (every 30s)
-        let lastTimestamp = Date.now() - 30000;
+        let lastTimestamp = Date.now();
         let sseActive = false;
 
         if (eventSource) {
@@ -300,22 +334,27 @@ export default function AdminNotificationListener() {
         const pollInterval = setInterval(async () => {
             if (sseActive) return; // Skip polling when SSE stream is healthy
             try {
-                const res = await fetch(`/api/admin/notifications?since=${lastTimestamp}`);
+                const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+                const res = await fetch(`/api/admin/notifications?since=${lastTimestamp}`, {
+                    headers: token ? { Authorization: `Bearer ${token}` } : {}
+                });
                 if (res.ok) {
                     const result = await res.json();
                     if (result.timestamp) lastTimestamp = result.timestamp;
                     if (Array.isArray(result.events)) {
                         result.events.forEach((ev: any) => {
-                            const notifKey = `log-${ev.id}`;
-                            if (!processedIdsRef.current.has(notifKey)) {
+                            const d = ev.details || {};
+                            const notifKey = ev.action === "EMERGENCY_SOS_PANIC" && d.rideId
+                                ? `sos-${d.rideId}`
+                                : `log-${ev.id}`;
+                            if (!processedIdsRef.current.has(notifKey) && !isAlarmDismissed(notifKey)) {
                                 processedIdsRef.current.add(notifKey);
-                                const d = ev.details || {};
 
                                 if (ev.action === "SECURITY_INTRUSION_ALERT") {
                                     pushNotification({
                                         id: notifKey,
                                         type: "SECURITY",
-                                        title: "🛑 CYBER INTRUSION ATTEMPT BLOCKED",
+                                        title: "Shield WAF Event Logged",
                                         message: `${d.attackType || "Attack"} intercepted from ${d.ip} (${d.city || "Unknown"}, ${d.country || "LR"}). Target: ${d.attemptedUsername || "Platform"}`,
                                         details: {
                                             ip: d.ip,
@@ -330,7 +369,7 @@ export default function AdminNotificationListener() {
                                             severity: d.severity || "CRITICAL"
                                         },
                                         timestamp: new Date(ev.createdAt),
-                                        read: false
+                                        read: true
                                     });
                                 } else if (ev.action === "EMERGENCY_SOS_PANIC") {
                                     pushNotification({
@@ -390,7 +429,7 @@ export default function AdminNotificationListener() {
                         });
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
         }, 30000);
 
         return () => {
@@ -458,15 +497,14 @@ export default function AdminNotificationListener() {
                                 notifications.map((n) => (
                                     <div key={n.id} className={`p-4 transition-colors hover:bg-slate-50 ${n.type === "SOS" ? "bg-red-100/70 border-l-4 border-red-600" : !n.read ? "bg-red-50/40" : ""}`}>
                                         <div className="flex items-start justify-between gap-2 mb-1">
-                                            <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${
-                                                n.type === "SECURITY"
-                                                    ? "bg-black text-red-400 border-red-600 animate-pulse"
-                                                    : n.type === "SOS"
+                                            <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${n.type === "SECURITY"
+                                                ? "bg-black text-red-400 border-red-600 animate-pulse"
+                                                : n.type === "SOS"
                                                     ? "bg-red-600 text-white border-red-700 animate-pulse"
                                                     : n.type === "REQUEST"
-                                                    ? "bg-red-100 text-red-700 border-red-200"
-                                                    : "bg-emerald-100 text-emerald-700 border-emerald-200"
-                                            }`}>
+                                                        ? "bg-red-100 text-red-700 border-red-200"
+                                                        : "bg-emerald-100 text-emerald-700 border-emerald-200"
+                                                }`}>
                                                 {n.type === "SECURITY" ? "🛑 CYBER INTRUSION" : n.type === "SOS" ? "🚨 SOS EMERGENCY" : n.type === "REQUEST" ? "NEW REQUEST" : "ACCEPTED"}
                                             </span>
                                             <span className="text-[10px] text-slate-400 font-mono">
@@ -528,7 +566,10 @@ export default function AdminNotificationListener() {
                                     </div>
                                 </div>
                                 <button
-                                    onClick={() => setEmergencySos(null)}
+                                    onClick={() => {
+                                        markAlarmDismissed(emergencySos.id);
+                                        setEmergencySos(null);
+                                    }}
                                     className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center"
                                 >
                                     <X className="w-4 h-4" />
@@ -604,7 +645,10 @@ export default function AdminNotificationListener() {
                             </div>
 
                             <button
-                                onClick={() => setEmergencySos(null)}
+                                onClick={() => {
+                                    markAlarmDismissed(emergencySos.id);
+                                    setEmergencySos(null);
+                                }}
                                 className="w-full py-2.5 text-center text-xs font-bold text-gray-500 hover:text-gray-900"
                             >
                                 Acknowledge &amp; Dismiss Alert
@@ -711,11 +755,10 @@ export default function AdminNotificationListener() {
             {/* Floating Live Pop-Up Toast Alert */}
             {activeToast && !emergencySos && (
                 <div className="fixed bottom-6 right-6 z-50 max-w-md w-full animate-in slide-in-from-bottom-5 fade-in duration-300 pointer-events-auto">
-                    <div className={`p-5 rounded-3xl shadow-2xl border backdrop-blur-xl ${
-                        activeToast.type === "REQUEST"
-                            ? "bg-slate-900/95 text-white border-red-500/40 shadow-red-950/40"
-                            : "bg-slate-900/95 text-white border-emerald-500/40 shadow-emerald-950/40"
-                    }`}>
+                    <div className={`p-5 rounded-3xl shadow-2xl border backdrop-blur-xl ${activeToast.type === "REQUEST"
+                        ? "bg-slate-900/95 text-white border-red-500/40 shadow-red-950/40"
+                        : "bg-slate-900/95 text-white border-emerald-500/40 shadow-emerald-950/40"
+                        }`}>
                         <div className="flex items-start justify-between gap-3 mb-2">
                             <div className="flex items-center gap-2">
                                 <span className={`w-2.5 h-2.5 rounded-full ${activeToast.type === "REQUEST" ? "bg-red-500 animate-ping" : "bg-emerald-400"}`} />

@@ -44,10 +44,18 @@ export default function PerformanceInsightsPage() {
         fetchInsights();
     }, []);
 
+    const getAuthHeaders = (): HeadersInit => {
+        const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+        return {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+        };
+    };
+
     const fetchInsights = async () => {
         try {
             setLoading(true);
-            const res = await fetch("/api/admin/insights");
+            const res = await fetch("/api/admin/insights", { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setInsights(data);
@@ -62,7 +70,7 @@ export default function PerformanceInsightsPage() {
     const runEvaluation = async () => {
         try {
             setEvaluating(true);
-            const res = await fetch("/api/admin/insights", { method: "POST" });
+            const res = await fetch("/api/admin/insights", { method: "POST", headers: getAuthHeaders() });
             if (res.ok) {
                 await fetchInsights();
             }
@@ -78,7 +86,7 @@ export default function PerformanceInsightsPage() {
             setLearningActive(true);
             const res = await fetch(`/api/admin/insights/${id}`, {
                 method: "PUT",
-                headers: { "Content-Type": "application/json" },
+                headers: getAuthHeaders(),
                 body: JSON.stringify({ status })
             });
             if (res.ok) {

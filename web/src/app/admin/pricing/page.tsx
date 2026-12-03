@@ -35,9 +35,17 @@ export default function PricingPage() {
         fetchPricing();
     }, []);
 
+    const getAuthHeaders = (): HeadersInit => {
+        const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+        return {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+        };
+    };
+
     const fetchPricing = async () => {
         try {
-            const res = await fetch("/api/admin/pricing");
+            const res = await fetch("/api/admin/pricing", { headers: getAuthHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 setExchangeRate(data.exchangeRate);
@@ -54,7 +62,7 @@ export default function PricingPage() {
         try {
             const res = await fetch("/api/admin/pricing", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: getAuthHeaders(),
                 body: JSON.stringify({
                     exchangeRate,
                     baseFare: baseRate,
@@ -76,7 +84,7 @@ export default function PricingPage() {
 
     const fetchZones = async () => {
         try {
-            const res = await fetch("/api/admin/zones");
+            const res = await fetch("/api/admin/zones", { headers: getAuthHeaders() });
             const data = await res.json();
             setZones(Array.isArray(data) ? data : []);
         } catch (error) {
@@ -327,7 +335,7 @@ export default function PricingPage() {
                             try {
                                 const res = await fetch("/api/admin/zones", {
                                     method: "POST",
-                                    headers: { "Content-Type": "application/json" },
+                                    headers: getAuthHeaders(),
                                     body: JSON.stringify(newZone)
                                 });
 

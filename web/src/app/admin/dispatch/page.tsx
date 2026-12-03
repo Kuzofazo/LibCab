@@ -39,7 +39,12 @@ interface Ride {
     rider?: { name: string; email: string; phone?: string };
     guestName?: string;
     guestPhone?: string;
-    driver?: { user: { name: string; phone?: string } };
+    driver?: {
+        id?: string;
+        licensePlate?: string | null;
+        vehicleModel?: string | null;
+        user: { name: string; phone?: string };
+    };
     originLat?: number;
     originLng?: number;
     destLat?: number;
@@ -66,9 +71,18 @@ interface Driver {
     id: string;
     driverProfileId: string;
     name: string;
+    email?: string;
+    phone?: string | null;
     status: string;
+    isOnline?: boolean;
+    approvalStatus?: string;
     vehicle: string;
+    vehicleType?: string;
+    vehicleModel?: string;
+    licensePlate?: string;
     rating: number;
+    walletBalance?: number;
+    walletCurrency?: string;
     currentLat?: number;
     currentLng?: number;
     distance?: number | null;
@@ -195,39 +209,33 @@ export default function DispatchPage() {
 
     const fetchDrivers = async (ride?: Ride) => {
         try {
-            const res = await fetch("/api/admin/drivers", { headers: getHeaders() });
+            const res = await fetch(`/api/admin/drivers?_t=${Date.now()}`, { cache: "no-store", headers: getHeaders() });
             if (res.ok) {
                 const data = await res.json();
                 const targetRide = ride || selectedRideForAssignment;
 
-                const validDrivers = data.filter((d: any) => {
-                    if (!targetRide?.vehicleType) return true;
-                    const reqType = targetRide.vehicleType.toLowerCase();
-                    const drvType = (d.vehicleType || "Car").toLowerCase();
-                    if (reqType === "sedan" || reqType === "car") return drvType === "car" || drvType === "sedan";
-                    return reqType === drvType;
+                const mapped = (Array.isArray(data) ? data : []).map((d: any) => {
+                    const dist = (targetRide?.originLat && targetRide?.originLng && d.currentLat && d.currentLng)
+                        ? getDistanceFromLatLonInKm(
+                            targetRide.originLat,
+                            targetRide.originLng,
+                            d.currentLat,
+                            d.currentLng
+                        )
+                        : null;
+                    return { ...d, distance: dist };
                 });
 
-                if (targetRide?.originLat && targetRide?.originLng) {
-                    const withDistances = validDrivers.map((d: any) => {
-                        const dist = getDistanceFromLatLonInKm(
-                            targetRide.originLat!,
-                            targetRide.originLng!,
-                            d.currentLat || 0,
-                            d.currentLng || 0
-                        );
-                        return { ...d, distance: d.currentLat && d.currentLng ? dist : null };
-                    });
-                    
-                    withDistances.sort((a: any, b: any) => {
-                        if (a.distance === null) return 1;
-                        if (b.distance === null) return -1;
-                        return a.distance - b.distance;
-                    });
-                    setDrivers(withDistances);
-                } else {
-                    setDrivers(validDrivers);
-                }
+                mapped.sort((a: any, b: any) => {
+                    const aOnline = a.status === "ONLINE" || a.isOnline ? 0 : 1;
+                    const bOnline = b.status === "ONLINE" || b.isOnline ? 0 : 1;
+                    if (aOnline !== bOnline) return aOnline - bOnline;
+                    if (a.distance === null && b.distance !== null) return 1;
+                    if (b.distance === null && a.distance !== null) return -1;
+                    if (a.distance !== null && b.distance !== null) return a.distance - b.distance;
+                    return (a.name || "").localeCompare(b.name || "");
+                });
+                setDrivers(mapped);
             }
         } catch (e) {
             console.error("Failed to fetch drivers", e);
@@ -518,6 +526,15 @@ export default function DispatchPage() {
                                     <div className="space-y-2 mb-4 text-xs font-bold text-slate-700">
                                         <div className="flex items-center gap-2"><MapPin size={14} className="text-red-500 shrink-0" /> <span className="truncate">{ride.originAddress}</span></div>
                                         <div className="flex items-center gap-2"><Navigation size={14} className="text-slate-900 shrink-0" /> <span className="truncate">{ride.destAddress}</span></div>
+                                        {ride.driver?.user?.name && (
+                                            <div className="flex items-center gap-2 text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200/70">
+                                                <Car size={13} className="shrink-0" />
+                                                <span className="truncate">
+                                                    {ride.driver.user.name}
+                                                    {ride.driver.licensePlate ? ` • ${ride.driver.licensePlate}` : ""}
+                                                </span>
+                                            </div>
+                                        )}
                                     </div>
                                     <div className="flex items-center justify-between pt-3 border-t border-slate-100">
                                         <div className="font-black text-xl text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200/60">${ride.fare?.toFixed(2) || "0.00"}</div>
@@ -592,20 +609,58 @@ export default function DispatchPage() {
                             </div>
                         </div>
 
-                        {/* Platform Health Card */}
-                        <div className="bg-white p-8 rounded-[2.5rem] border border-slate-200/90 shadow-xl flex-1 flex flex-col pointer-events-auto">
+                        {/* Live Registered Drivers Info Panel */}
+                        <div className="bg-white p-6 sm:p-8 rounded-[2.5rem] border border-slate-200/90 shadow-xl flex-1 flex flex-col min-h-0 pointer-events-auto">
                             <div className="flex items-center justify-between mb-4">
-                                <h2 className="text-2xl font-black text-slate-900 tracking-tight">Platform Health</h2>
-                                <span className="text-[10px] font-black uppercase tracking-wider px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">System Optimal</span>
-                            </div>
-                            <div className="flex-1 bg-slate-50 rounded-[2rem] border-2 border-dashed border-slate-200 flex items-center justify-center p-8">
-                                <div className="text-center space-y-2">
-                                    <div className="w-16 h-16 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mx-auto shadow-sm">
-                                        <MapIcon size={32} className="text-slate-700" />
-                                    </div>
-                                    <h4 className="text-base font-black text-slate-900">Analytics Engine Ready</h4>
-                                    <p className="text-xs font-bold text-slate-500 max-w-sm mx-auto">Real-time GPS telemetry and automated fare calculation engine active.</p>
+                                <div>
+                                    <h2 className="text-xl font-black text-slate-900 tracking-tight">Fleet Drivers Directory</h2>
+                                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+                                        {drivers.length} drivers registered • {drivers.filter(d => d.status === "ONLINE" || d.isOnline).length} online
+                                    </p>
                                 </div>
+                                <button
+                                    type="button"
+                                    onClick={() => fetchDrivers()}
+                                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
+                                >
+                                    <RefreshCcw size={12} /> Sync Drivers
+                                </button>
+                            </div>
+                            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                                {drivers.length === 0 ? (
+                                    <div className="h-full min-h-[140px] bg-slate-50 rounded-[2rem] border-2 border-dashed border-slate-200 flex items-center justify-center p-6 text-center">
+                                        <p className="text-xs font-bold text-slate-500">No drivers loaded yet. Click Sync Drivers to refresh.</p>
+                                    </div>
+                                ) : drivers.map((drv) => (
+                                    <div key={drv.id} className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-3">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center font-black text-xs shrink-0">
+                                                {(drv.name || "D").charAt(0).toUpperCase()}
+                                            </div>
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <p className="text-sm font-black text-slate-900 truncate">{drv.name}</p>
+                                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                                                        drv.status === "ONLINE" || drv.isOnline
+                                                            ? "bg-emerald-100 text-emerald-700"
+                                                            : "bg-slate-200 text-slate-600"
+                                                    }`}>
+                                                        {drv.status === "ONLINE" || drv.isOnline ? "ONLINE" : "OFFLINE"}
+                                                    </span>
+                                                </div>
+                                                <p className="text-[11px] font-semibold text-slate-500 truncate">
+                                                    {drv.vehicle} • {drv.licensePlate || "No Plate"} • {drv.phone || drv.email || "No Contact"}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="text-right shrink-0">
+                                            <p className="text-xs font-black text-slate-900">
+                                                {Number(drv.walletBalance ?? 0).toFixed(0)} {drv.walletCurrency || "LRD"}
+                                            </p>
+                                            <p className="text-[10px] font-bold text-amber-600">★ {Number(drv.rating ?? 5.0).toFixed(1)}</p>
+                                        </div>
+                                    </div>
+                                ))}
                             </div>
                         </div>
                     </div>
@@ -768,7 +823,7 @@ export default function DispatchPage() {
                                 >
                                     <option value="">Auto-Dispatch to Nearest Driver</option>
                                     {drivers.filter(d => d.status === "ONLINE" || d.status === "AVAILABLE").map(d => (
-                                        <option key={d.id} value={d.id}>
+                                        <option key={d.id} value={d.driverProfileId || d.id}>
                                             {d.name} ({d.vehicle}) {d.distance ? `• ${d.distance.toFixed(1)} km away` : ""}
                                         </option>
                                     ))}
@@ -831,13 +886,21 @@ export default function DispatchPage() {
                             <button onClick={() => setIsAssignModalOpen(false)} className="font-bold">✕</button>
                         </div>
                         <div className="p-4 overflow-y-auto space-y-2">
-                            {drivers.map(d => (
-                                <div key={d.id} onClick={() => handleAssignDriver(d.id)} className="p-4 border rounded-2xl flex items-center justify-between cursor-pointer hover:border-black transition-all">
-                                    <div className="flex items-center gap-4">
-                                        <div className="w-10 h-10 bg-gray-200 rounded-full flex items-center justify-center font-bold text-sm">{d.name.charAt(0)}</div>
-                                        <div><p className="font-bold">{d.name}</p><p className="text-[10px] text-gray-500 uppercase font-black">{d.status} • {d.vehicle}</p></div>
+                            {drivers.length === 0 ? (
+                                <p className="text-center text-sm font-bold text-gray-400 py-8">No drivers available.</p>
+                            ) : drivers.map(d => (
+                                <div key={d.id} onClick={() => handleAssignDriver(d.driverProfileId || d.id)} className="p-4 border rounded-2xl flex items-center justify-between cursor-pointer hover:border-black transition-all">
+                                    <div className="flex items-center gap-4 min-w-0">
+                                        <div className="w-10 h-10 bg-gray-200 rounded-full flex items-center justify-center font-bold text-sm shrink-0">{(d.name || "D").charAt(0).toUpperCase()}</div>
+                                        <div className="min-w-0">
+                                            <p className="font-bold truncate">{d.name} {d.phone ? `• ${d.phone}` : ""}</p>
+                                            <p className="text-[10px] text-gray-500 uppercase font-black truncate">
+                                                {d.status} • {d.vehicle} {d.licensePlate ? `(${d.licensePlate})` : ""}
+                                                {d.distance !== null && d.distance !== undefined ? ` • ${d.distance.toFixed(1)} km` : ""}
+                                            </p>
+                                        </div>
                                     </div>
-                                    <ChevronRight size={20} className="text-gray-300" />
+                                    <ChevronRight size={20} className="text-gray-300 shrink-0" />
                                 </div>
                             ))}
                         </div>

@@ -452,14 +452,21 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         }
                     }
 
-                    if (data?.user?.name && isMounted) {
+                    if (data && isMounted) {
                         setCurrentUser((prev: any) => {
                             const updated = {
                                 ...prev,
-                                driverProfileId: data.id,
-                                name: data.user.name,
-                                phone: data.user.phone || prev?.phone,
-                                email: data.user.email || prev?.email,
+                                driverProfileId: data.id || prev?.driverProfileId,
+                                name: data.user?.name || prev?.name,
+                                phone: data.user?.phone || prev?.phone,
+                                email: data.user?.email || prev?.email,
+                                vehicleType: data.vehicleType ?? prev?.vehicleType,
+                                vehicleModel: data.vehicleModel ?? prev?.vehicleModel,
+                                vehicleColor: data.vehicleColor ?? prev?.vehicleColor,
+                                licensePlate: data.licensePlate ?? prev?.licensePlate,
+                                driverLicense: data.driverLicense ?? prev?.driverLicense,
+                                rating: data.rating ?? prev?.rating ?? 5.0,
+                                reviewCount: data.reviewCount ?? prev?.reviewCount ?? 0,
                                 approvalStatus: appStatus,
                                 rejectionReason: data.rejectionReason || null,
                             };
@@ -2534,13 +2541,21 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                     </p>
                                     <div className="flex flex-wrap justify-center md:justify-start gap-2 mt-3">
                                         <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 shadow-sm">
-                                            <Star size={13} className="text-amber-500 fill-amber-400" /> 4.9 Rating
+                                            <Star size={13} className="text-amber-500 fill-amber-400" /> {Number(currentUser?.rating ?? user?.rating ?? 5.0).toFixed(1)} Rating
                                         </div>
-                                        <div className="flex items-center gap-1.5 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 text-xs font-bold text-emerald-700">
-                                            <Shield size={13} className="fill-emerald-600 text-emerald-600" /> Verified Pro
+                                        <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold ${
+                                            approvalStatus === "APPROVED"
+                                                ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                                                : approvalStatus === "REJECTED"
+                                                    ? "bg-red-50 border-red-200 text-red-700"
+                                                    : "bg-amber-50 border-amber-200 text-amber-700"
+                                        }`}>
+                                            <Shield size={13} className="text-current" /> {approvalStatus === "APPROVED" ? "Verified Pro" : approvalStatus}
                                         </div>
                                         <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 shadow-sm">
-                                            <Car size={13} className="text-slate-700" /> Toyota Sedan • Verified Plate
+                                            <Car size={13} className="text-slate-700" />{" "}
+                                            {[currentUser?.vehicleColor, currentUser?.vehicleModel || currentUser?.vehicleType || "Registered Vehicle"].filter(Boolean).join(" ")}{" "}
+                                            • {currentUser?.licensePlate || "No Plate"}
                                         </div>
                                         <button
                                             type="button"
@@ -2553,7 +2568,9 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                 </div>
                                 <div className="text-right hidden md:block shrink-0">
                                     <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-0.5">Partner ID</p>
-                                    <p className="text-base font-mono font-bold text-slate-700">LC-8842</p>
+                                    <p className="text-base font-mono font-bold text-slate-700">
+                                        {((driverProfileId || currentUser?.id || "").slice(-6).toUpperCase()) || "AFRICAB"}
+                                    </p>
                                 </div>
                             </div>
 

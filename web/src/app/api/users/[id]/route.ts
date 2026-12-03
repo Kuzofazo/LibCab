@@ -72,11 +72,11 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         }
 
         const body = await req.json();
-        const { 
-            name, 
-            phone, 
-            role, 
-            isActive, 
+        const {
+            name,
+            phone,
+            role,
+            isActive,
             preferredPaymentMethod,
             // Driver Profile fields
             vehicleType,
@@ -267,9 +267,9 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
             }
         });
 
-        return NextResponse.json({ 
-            success: true, 
-            message: `User ${userToDelete.email} successfully deleted from database` 
+        return NextResponse.json({
+            success: true,
+            message: `User ${userToDelete.email} successfully deleted from database`
         }, { headers: NO_CACHE_HEADERS });
     } catch (error) {
         console.error("User Deletion Error", error);

@@ -11,9 +11,17 @@ export default function ComplaintsPage() {
         fetchComplaints();
     }, []);
 
+    const getAuthHeaders = (): HeadersInit => {
+        const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+        return {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+        };
+    };
+
     const fetchComplaints = async () => {
         try {
-            const res = await fetch("/api/admin/complaints");
+            const res = await fetch("/api/admin/complaints", { headers: getAuthHeaders() });
             const data = await res.json();
             setComplaints(Array.isArray(data) ? data : []);
         } catch (error) {
@@ -27,7 +35,7 @@ export default function ComplaintsPage() {
         try {
             await fetch("/api/admin/complaints", {
                 method: "PATCH",
-                headers: { "Content-Type": "application/json" },
+                headers: getAuthHeaders(),
                 body: JSON.stringify({ id, status }),
             });
             fetchComplaints();

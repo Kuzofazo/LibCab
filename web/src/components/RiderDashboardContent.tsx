@@ -478,8 +478,16 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                     try { localStorage.removeItem("africab_active_ride_id"); } catch { }
                                     fetchRides();
                                 } else {
-                                    prevRideRef.current = data;
-                                    setActiveRide(data);
+                                    setActiveRide((prev: any) => {
+                                        const merged = {
+                                            ...(prev || {}),
+                                            ...data,
+                                            driver: data.driver || prev?.driver,
+                                            stops: data.stops ?? prev?.stops,
+                                        };
+                                        prevRideRef.current = merged;
+                                        return merged;
+                                    });
                                     // Seed liveDriverPos from ride data when ride state changes
                                     if (data.driver?.currentLat && data.driver?.currentLng) {
                                         setLiveDriverPos({

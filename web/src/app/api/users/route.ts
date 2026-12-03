@@ -76,12 +76,12 @@ export async function POST(req: Request) {
         }
 
         const body = await req.json();
-        const { 
-            email, 
-            password, 
-            name, 
-            role, 
-            phone, 
+        const {
+            email,
+            password,
+            name,
+            role,
+            phone,
             preferredPaymentMethod,
             // Driver Specific
             vehicleType,
@@ -103,16 +103,16 @@ export async function POST(req: Request) {
         // Duplicate checks
         const existingEmail = await prisma.user.findUnique({ where: { email: cleanEmail } });
         if (existingEmail) {
-            return NextResponse.json({ 
-                error: `Account with email "${cleanEmail}" already exists in database.` 
+            return NextResponse.json({
+                error: `Account with email "${cleanEmail}" already exists in database.`
             }, { status: 400, headers: NO_CACHE_HEADERS });
         }
 
         if (cleanPhone) {
             const existingPhone = await prisma.user.findFirst({ where: { phone: cleanPhone } });
             if (existingPhone) {
-                return NextResponse.json({ 
-                    error: `Phone number "${cleanPhone}" is already in use by another account.` 
+                return NextResponse.json({
+                    error: `Phone number "${cleanPhone}" is already in use by another account.`
                 }, { status: 400, headers: NO_CACHE_HEADERS });
             }
         }
@@ -220,8 +220,8 @@ export async function POST(req: Request) {
         return NextResponse.json(newUser, { status: 201, headers: NO_CACHE_HEADERS });
     } catch (error: any) {
         console.error("User Create Error:", error);
-        return NextResponse.json({ 
-            error: error?.message || "Failed to create account in database" 
+        return NextResponse.json({
+            error: error?.message || "Failed to create account in database"
         }, { status: 500, headers: NO_CACHE_HEADERS });
     }
 }

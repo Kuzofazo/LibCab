@@ -101,7 +101,7 @@ export async function POST(req: Request) {
                         details: JSON.stringify({ updated, adminId: payload.userId, adminRole: payload.role }),
                     },
                 });
-            } catch {}
+            } catch { }
 
             return NextResponse.json({
                 success: true,
@@ -139,7 +139,7 @@ export async function POST(req: Request) {
 
             try {
                 memoryCache.delete("admin_drivers_list");
-            } catch {}
+            } catch { }
 
             // Broadcast live wallet update to driver session
             try {
@@ -157,7 +157,7 @@ export async function POST(req: Request) {
                     },
                     timestamp: new Date().toISOString(),
                 });
-            } catch {}
+            } catch { }
 
             // Audit log
             try {
@@ -176,7 +176,7 @@ export async function POST(req: Request) {
                         }),
                     },
                 });
-            } catch {}
+            } catch { }
 
             return NextResponse.json({
                 success: true,
@@ -193,7 +193,7 @@ export async function POST(req: Request) {
                 return NextResponse.json({ error: "driverProfileId is required." }, { status: 400, headers: NO_CACHE_HEADERS });
             }
             await setWalletStatus(driverProfileId, "SUSPENDED");
-            try { memoryCache.delete("admin_drivers_list"); } catch {}
+            try { memoryCache.delete("admin_drivers_list"); } catch { }
 
             try {
                 await prisma.dispatcherLog.create({
@@ -203,7 +203,7 @@ export async function POST(req: Request) {
                         details: JSON.stringify({ driverProfileId, adminId: payload.userId, adminRole: payload.role }),
                     },
                 });
-            } catch {}
+            } catch { }
 
             return NextResponse.json({ success: true, message: "Wallet suspended successfully." }, { headers: NO_CACHE_HEADERS });
         }
@@ -214,7 +214,7 @@ export async function POST(req: Request) {
                 return NextResponse.json({ error: "driverProfileId is required." }, { status: 400, headers: NO_CACHE_HEADERS });
             }
             await setWalletStatus(driverProfileId, "ACTIVE");
-            try { memoryCache.delete("admin_drivers_list"); } catch {}
+            try { memoryCache.delete("admin_drivers_list"); } catch { }
 
             try {
                 await prisma.dispatcherLog.create({
@@ -224,7 +224,7 @@ export async function POST(req: Request) {
                         details: JSON.stringify({ driverProfileId, adminId: payload.userId, adminRole: payload.role }),
                     },
                 });
-            } catch {}
+            } catch { }
 
             return NextResponse.json({ success: true, message: "Wallet activated successfully." }, { headers: NO_CACHE_HEADERS });
         }

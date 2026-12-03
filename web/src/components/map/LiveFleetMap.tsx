@@ -163,9 +163,9 @@ export default function LiveFleetMap({
                             obj.id === driverId ? { ...obj, lat, lng, speed, heading } : obj
                         ));
                     }
-                } catch {}
+                } catch { }
             };
-        } catch {}
+        } catch { }
 
         return () => { if (es) es.close(); };
     }, [liveTracking]);
@@ -182,8 +182,8 @@ export default function LiveFleetMap({
             type: (o.status === "ON_TRIP" || o.status === "IN_TRANSIT")
                 ? "ASSIGNED_DRIVER"
                 : o.status === "OFFLINE" || o.isImmobilized
-                ? "BUSY_DRIVER"
-                : "AVAILABLE_DRIVER",
+                    ? "BUSY_DRIVER"
+                    : "AVAILABLE_DRIVER",
             vehicleType: vehicleMapType(o.type),
             licensePlate: o.licensePlate,
             rating: o.rating,
@@ -248,9 +248,13 @@ export default function LiveFleetMap({
                 const res = await onRemoteCommand(activeObject.id, command);
                 setCommandStatus((res as { message?: string })?.message || `Command ${command} executed.`);
             } else {
+                const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
                 const res = await fetch("/api/fleet/telemetry", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...(token ? { Authorization: `Bearer ${token}` } : {})
+                    },
                     body: JSON.stringify({ action: "REMOTE_COMMAND", vehicleId: activeObject.id, command })
                 });
                 const data = await res.json();

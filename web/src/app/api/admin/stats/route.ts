@@ -19,10 +19,13 @@ export async function GET(req: Request) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: NO_CACHE_HEADERS });
         }
 
-        const [totalUsers, activeDrivers, pendingRides, totalRevenue] = await Promise.all([
+        const [totalUsers, totalDrivers, approvedDrivers, activeDrivers, pendingRides, completedRides, totalRevenue] = await Promise.all([
             prisma.user.count(),
+            prisma.user.count({ where: { role: 'DRIVER' } }),
+            prisma.driverProfile.count({ where: { approvalStatus: 'APPROVED' } }),
             prisma.driverProfile.count({ where: { isOnline: true } }),
             prisma.ride.count({ where: { status: 'REQUESTED' } }),
+            prisma.ride.count({ where: { status: 'COMPLETED' } }),
             prisma.ride.aggregate({
                 where: { paymentStatus: 'PAID' },
                 _sum: { fare: true }
@@ -31,8 +34,11 @@ export async function GET(req: Request) {
 
         const result = {
             totalUsers,
+            totalDrivers,
+            approvedDrivers,
             activeDrivers,
             pendingRides,
+            completedRides,
             totalRevenue: totalRevenue._sum.fare || 0
         };
 

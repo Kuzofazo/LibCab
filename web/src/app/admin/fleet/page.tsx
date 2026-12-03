@@ -93,9 +93,11 @@ export default function AdminFleetManagementPage() {
             const data = await res.json();
 
             if (data.drivers) {
-                // Filter out any offline drivers strictly
-                const activeDrivers = data.drivers.filter((d: ActiveDriver) => d.isOnline);
-                setDrivers(activeDrivers);
+                const showOffline = selectedStatus === "ALL_REGISTERED" || selectedStatus === "OFFLINE";
+                const displayedDrivers = showOffline
+                    ? data.drivers
+                    : data.drivers.filter((d: ActiveDriver) => d.isOnline);
+                setDrivers(displayedDrivers);
             }
             if (data.stats) {
                 setStats(data.stats);
@@ -246,9 +248,11 @@ export default function AdminFleetManagementPage() {
                         onChange={(e) => setSelectedStatus(e.target.value)}
                         className="px-4 py-2.5 bg-slate-50 rounded-2xl text-xs font-bold text-slate-700 border border-slate-200 focus:outline-none"
                     >
-                        <option value="ALL">All Online Statuses</option>
+                        <option value="ALL">All Online Drivers</option>
+                        <option value="ALL_REGISTERED">All Registered Drivers (Online + Offline)</option>
                         <option value="AVAILABLE">Available / Ready</option>
                         <option value="ON_TRIP">On Trip with Rider</option>
+                        <option value="OFFLINE">Offline Only</option>
                     </select>
 
                     <select
@@ -354,9 +358,11 @@ export default function AdminFleetManagementPage() {
                                             <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase border ${
                                                 d.status === "ON_TRIP"
                                                     ? "bg-blue-50 text-blue-700 border-blue-200"
-                                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                                    : d.status === "OFFLINE" || !d.isOnline
+                                                        ? "bg-slate-100 text-slate-600 border-slate-200"
+                                                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
                                             }`}>
-                                                {d.status === "ON_TRIP" ? "ON TRIP" : "AVAILABLE"}
+                                                {d.status === "ON_TRIP" ? "ON TRIP" : (d.status === "OFFLINE" || !d.isOnline) ? "OFFLINE" : "AVAILABLE"}
                                             </span>
                                             {d.activeRide && (
                                                 <div className="text-[10px] text-slate-500 truncate max-w-[140px] mt-0.5">

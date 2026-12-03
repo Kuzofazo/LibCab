@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
-const SQLI_REGEX = /(\b(SELECT|UNION|INSERT|DELETE|UPDATE|DROP|ALTER|EXEC|XP_CMDSHELL|BENCHMARK|SLEEP)\b|--|\/\*|\*\/|;\s*--|'\s*OR\s*'\d+'='|\bOR\s+1\s*=\s*1\b)/i;
+const SQLI_REGEX = /((\bUNION\s+(ALL\s+)?SELECT\b|\bSELECT\s+.+\s+FROM\b|\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bDROP\s+(TABLE|DATABASE)\b|\bALTER\s+TABLE\b|\bUPDATE\s+\w+\s+SET\b|\bXP_CMDSHELL\b|\bBENCHMARK\s*\(|\bSLEEP\s*\()|\/\*|\*\/|;\s*--|'\s*OR\s*'\d+'='|\bOR\s+1\s*=\s*1\b)/i;
 const XSS_REGEX = /(<script\b[^>]*>|javascript:\s*|data:text\/html|onload\s*=|onerror\s*=|onclick\s*=|eval\s*\(|alert\s*\()/i;
 const TRAVERSAL_REGEX = /(\.\.\/|\.\.\\|%2e%2e%2f|%2e%2e\/|\/etc\/passwd|win\.ini|boot\.ini|\.env|\.git\/HEAD)/i;
 
@@ -60,37 +60,45 @@ export async function middleware(request: NextRequest) {
     }
 
     const rawUrl = `${pathname}${search}`;
+    const decodedUrl = (() => {
+        try {
+            return decodeURIComponent(rawUrl);
+        } catch {
+            return rawUrl;
+        }
+    })();
+    const inspectedUrl = `${rawUrl} ${decodedUrl}`;
     const lowerPath = pathname.toLowerCase();
 
     // 1. Detect Honeypot Route Probing
     const isHoneypot = HONEYPOT_ROUTES.some(route => lowerPath.startsWith(route));
 
-    // 2. Detect Attack Patterns in Path or Query
-    const isSqlInjection = SQLI_REGEX.test(rawUrl);
-    const isXss = XSS_REGEX.test(rawUrl);
-    const isTraversal = TRAVERSAL_REGEX.test(rawUrl);
+    // 2. Detect Attack Patterns in Path or Query (inspecting both raw and URL-decoded values)
+    const isSqlInjection = SQLI_REGEX.test(inspectedUrl);
+    const isXss = XSS_REGEX.test(inspectedUrl);
+    const isTraversal = TRAVERSAL_REGEX.test(inspectedUrl);
 
     const isMalicious = isHoneypot || isSqlInjection || isXss || isTraversal;
 
-    // 3. Detect Unauthorized Admin Route Intrusion
+    // 3. Enforce authentication on protected Admin and Fleet routes without blasting false-positive security sirens
     const isAdminApi = pathname.startsWith('/api/admin/') && 
                        !pathname.startsWith('/api/admin/notifications'); // Notifications polled by admin layout
     const isFleetApi = pathname.startsWith('/api/fleet/');
 
-    let isAdminBreach = false;
     let authUser: { valid: boolean; username?: string; role?: string } = { valid: false };
 
-    if (isAdminApi || isFleetApi) {
-        if (request.method !== 'OPTIONS') {
-            authUser = verifyAdminToken(request);
-            if (!authUser.valid) {
-                isAdminBreach = true;
-            }
+    if ((isAdminApi || isFleetApi) && request.method !== 'OPTIONS' && !isMalicious) {
+        authUser = verifyAdminToken(request);
+        if (!authUser.valid) {
+            return NextResponse.json(
+                { error: "Unauthorized: Admin authentication required." },
+                { status: 401 }
+            );
         }
     }
 
-    // If an intrusion attempt or threat is intercepted
-    if (isMalicious || isAdminBreach) {
+    // If an actual malicious intrusion attempt (honeypot/SQLi/XSS/traversal) is intercepted
+    if (isMalicious) {
         const ip = request.headers.get("cf-connecting-ip") ||
                    request.headers.get("x-real-ip") ||
                    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
@@ -119,9 +127,9 @@ export async function middleware(request: NextRequest) {
                            isTraversal ? "PATH_TRAVERSAL" : "ADMIN_BREACH_ATTEMPT";
 
         const payload = isHoneypot ? pathname :
-                        isSqlInjection ? (rawUrl.match(SQLI_REGEX)?.[0] || rawUrl) :
-                        isXss ? (rawUrl.match(XSS_REGEX)?.[0] || rawUrl) :
-                        isTraversal ? (rawUrl.match(TRAVERSAL_REGEX)?.[0] || rawUrl) :
+                        isSqlInjection ? (inspectedUrl.match(SQLI_REGEX)?.[0] || decodedUrl) :
+                        isXss ? (inspectedUrl.match(XSS_REGEX)?.[0] || decodedUrl) :
+                        isTraversal ? (inspectedUrl.match(TRAVERSAL_REGEX)?.[0] || decodedUrl) :
                         `Unauthorized probe on protected endpoint ${pathname}`;
 
         // Asynchronously report the incident to the admin notification pipeline
