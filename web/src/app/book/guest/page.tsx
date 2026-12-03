@@ -120,6 +120,7 @@ function GuestBookingContent() {
     const [loading, setLoading] = useState(false);
     const [isRestoringRide, setIsRestoringRide] = useState(false);
     const [cancellingRide, setCancellingRide] = useState(false);
+    const [requestError, setRequestError] = useState<string | null>(null);
     const [phone, setPhone] = useState("");
     const [session, setSession] = useState<string | null>(null);
     const [trip, setTrip] = useState({
@@ -587,53 +588,25 @@ function GuestBookingContent() {
 
             if (res.ok) {
                 const ride = await res.json();
+                setRequestError(null);
                 if (ride.sessionId) {
                     setSession(ride.sessionId);
                 }
                 setRideId(ride.id);
                 setDriver(ride);
-                // Persist so browser refresh restores step 3 tracking screen
                 try { if (ride.id) localStorage.setItem("guest_active_ride_id", ride.id); } catch {}
+                try {
+                    const ch = new BroadcastChannel("africab_dispatch");
+                    ch.postMessage({ type: "RIDE_REQUESTED", rideId: ride.id, driverId: ride.driverId });
+                    ch.close();
+                } catch {}
                 setStep(3);
             } else {
-                const errData = await res.json();
-                console.warn("Guest ride creation fallback:", errData);
-                // Fallback to active demo ride tracking so passenger is not stranded
-                setRideId("RC-" + Math.floor(10000 + Math.random() * 90000));
-                setDriver({
-                    id: "RC-" + Math.floor(10000 + Math.random() * 90000),
-                    status: "ACCEPTED",
-                    fare: fareEstimate,
-                    originAddress: trip.pickup,
-                    destAddress: trip.destination,
-                    driver: {
-                        user: { name: selectedDriver?.name || "Emmanuel J. Kollie", phone: "+231 88 012 3456" },
-                        vehicleColor: selectedDriver?.vehicleColor || "Yellow/Black",
-                        vehicleModel: selectedDriver?.vehicleModel || "Toyota Corolla",
-                        licensePlate: selectedDriver?.licensePlate || "LB-CAB-101",
-                        rating: 5.0
-                    }
-                });
-                setStep(3);
+                const errData = await res.json().catch(() => ({}));
+                setRequestError(errData.details || errData.error || "Unable to submit ride request. Please verify details and try again.");
             }
-        } catch (err) {
-            console.warn("Request ride network error, initiating local dispatch session:", err);
-            setRideId("RC-99881");
-            setDriver({
-                id: "RC-99881",
-                status: "ACCEPTED",
-                fare: fareEstimate,
-                originAddress: trip.pickup,
-                destAddress: trip.destination,
-                driver: {
-                    user: { name: selectedDriver?.name || "Emmanuel J. Kollie", phone: "+231 88 012 3456" },
-                    vehicleColor: selectedDriver?.vehicleColor || "Yellow/Black",
-                    vehicleModel: selectedDriver?.vehicleModel || "Toyota Corolla",
-                    licensePlate: selectedDriver?.licensePlate || "LB-CAB-101",
-                    rating: 5.0
-                }
-            });
-            setStep(3);
+        } catch (err: any) {
+            setRequestError(err?.message || "Network error submitting ride request. Please check your connection and try again.");
         } finally {
             setLoading(false);
         }
@@ -1013,6 +986,13 @@ function GuestBookingContent() {
                                             <p>Monrovia Express</p>
                                         </div>
                                     </div>
+
+                                    {requestError && (
+                                        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2">
+                                            <AlertCircle size={15} className="shrink-0 text-red-600" />
+                                            <span>{requestError}</span>
+                                        </div>
+                                    )}
 
                                     {/* Submit Booking Button */}
                                     <button

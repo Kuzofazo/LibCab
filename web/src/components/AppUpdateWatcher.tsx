@@ -125,10 +125,19 @@ export default function AppUpdateWatcher() {
   const reloadScheduledRef = useRef(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
-  const forceReload = useCallback(() => {
+  const forceReload = useCallback(async () => {
     if (reloadScheduledRef.current) return;
     reloadScheduledRef.current = true;
-    // Hard reload — bypasses cache to get the absolute latest assets
+    try {
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+      if ("caches" in window) {
+        const names = await caches.keys();
+        await Promise.all(names.map((n) => caches.delete(n).catch(() => {})));
+      }
+    } catch {}
     window.location.reload();
   }, []);
 

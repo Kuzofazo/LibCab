@@ -170,6 +170,32 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
     incomingOfferRef.current = incomingOffer;
     const activeRideRef = useRef<any>(null);
     activeRideRef.current = activeRide;
+    const seenPoolRideIdsRef = useRef<Set<string>>(new Set());
+    const hasLoadedInitialRidesRef = useRef<boolean>(false);
+    const appVersionRef = useRef<string | null>(null);
+    const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+    const [manualSyncing, setManualSyncing] = useState<boolean>(false);
+    const [updateAvailable, setUpdateAvailable] = useState<boolean>(false);
+    const [updatingApp, setUpdatingApp] = useState<boolean>(false);
+
+    const handleDriverAppUpdate = useCallback(async () => {
+        setUpdatingApp(true);
+        try {
+            if (typeof window !== "undefined") {
+                if ("serviceWorker" in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map((r) => r.update().catch(() => {})));
+                }
+                if ("caches" in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map((k) => caches.delete(k).catch(() => {})));
+                }
+                window.location.reload();
+            }
+        } catch {
+            if (typeof window !== "undefined") window.location.reload();
+        }
+    }, []);
 
     // ─── Driver-Initiated & Customer Cancellation States ─────────────────────
     const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
@@ -479,14 +505,20 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
 
                     // Only mark active/online in database if approved by administrator
                     if (appStatus === "APPROVED") {
-                        fetch("/api/driver/profile", {
+                        const onlineRes = await fetch("/api/driver/profile", {
                             method: "PATCH",
                             headers: {
                                 "Content-Type": "application/json",
                                 Authorization: `Bearer ${token}`
                             },
                             body: JSON.stringify({ isOnline: true })
-                        }).catch(() => { });
+                        }).catch(() => null);
+                        if (onlineRes?.ok && isMounted) {
+                            setIsOnline(true);
+                            // Immediately load rides & pending offers once backend confirms online
+                            if (user?.id) fetchRides(user.id);
+                            checkPendingOffers();
+                        }
                     }
                 }
             } catch (err) {
@@ -498,44 +530,107 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         return () => {
             isMounted = false;
         };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // ── Pending Offer Recovery: show any PENDING offers on mount (e.g. driver came online after request was sent) ──
-    useEffect(() => {
+    const triggerOfferCountdown = useCallback((offer: ReturnType<typeof buildIncomingOffer>) => {
+        setIncomingOffer(offer);
+        if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+        let secondsLeft = offer.countdown;
+        countdownTimerRef.current = setInterval(() => {
+            secondsLeft -= 1;
+            if (secondsLeft <= 0) {
+                clearInterval(countdownTimerRef.current!);
+                setIncomingOffer(null);
+            } else {
+                setIncomingOffer((prev) => prev ? { ...prev, countdown: secondsLeft } : null);
+            }
+        }, 1000);
+    }, []);
+
+    // ── Check /api/rides/pending-offers reliably on demand & every 2.5s ──
+    const checkPendingOffers = useCallback(async () => {
         if (!user) return;
-        const checkPendingOffers = async () => {
+        try {
+            const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+            if (!token) return;
+            const res = await fetch(`/api/rides/pending-offers?_t=${Date.now()}`, {
+                cache: "no-store",
+                headers: {
+                    "Cache-Control": "no-cache",
+                    Authorization: `Bearer ${token}`,
+                },
+            });
+            if (!res.ok) return;
+            const { offer, ride } = await res.json();
+            if (offer && ride && !incomingOfferRef.current && (!activeRideRef.current || activeRideRef.current.status === "ASSIGNED" || activeRideRef.current.status === "PENDING")) {
+                playChimeSound();
+                const remaining = Math.max(10, Math.floor((new Date(offer.expiresAt).getTime() - Date.now()) / 1000));
+                const builtOffer = buildIncomingOffer({ ride, countdownSeconds: remaining }, 45);
+                if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+                    new Notification("🚖 New AfriCab Ride Request!", {
+                        body: `Passenger: ${builtOffer.customerName} • Pickup: ${builtOffer.originAddress}`,
+                        icon: "/favicon.ico",
+                    });
+                }
+                triggerOfferCountdown(builtOffer);
+            }
+        } catch {
+            // Transient network hiccup — next poll recovers
+        }
+    }, [user, buildIncomingOffer, playChimeSound, triggerOfferCountdown]);
+
+    // ── Monitor app deployment version & Service Worker updates so driver can click Update ──
+    useEffect(() => {
+        let active = true;
+        const checkAppVersion = async () => {
             try {
-                const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-                if (!token) return;
-                const res = await fetch("/api/rides/pending-offers", {
-                    headers: { Authorization: `Bearer ${token}` }
+                const res = await fetch(`/api/app/version?_t=${Date.now()}`, {
+                    cache: "no-store",
+                    headers: { "Cache-Control": "no-cache" },
                 });
                 if (!res.ok) return;
-                const { offer, ride } = await res.json();
-                if (offer && ride && !incomingOfferRef.current && !activeRideRef.current) {
-                    playChimeSound();
-                    const builtOffer = buildIncomingOffer({ ride, countdownSeconds: Math.max(5, Math.floor((new Date(offer.expiresAt).getTime() - Date.now()) / 1000)) }, 45);
-                    setIncomingOffer(builtOffer);
-                    if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-                    let secondsLeft = builtOffer.countdown;
-                    countdownTimerRef.current = setInterval(() => {
-                        secondsLeft -= 1;
-                        if (secondsLeft <= 0) {
-                            clearInterval(countdownTimerRef.current!);
-                            setIncomingOffer(null);
-                        } else {
-                            setIncomingOffer((prev) => prev ? { ...prev, countdown: secondsLeft } : null);
-                        }
-                    }, 1000);
+                const data = await res.json();
+                if (!active || !data?.version) return;
+                if (appVersionRef.current === null) {
+                    appVersionRef.current = data.version;
+                } else if (data.version !== appVersionRef.current) {
+                    setUpdateAvailable(true);
                 }
-            } catch {
-                // Silently absorb — pending offers endpoint may not exist yet
+            } catch {}
+        };
+
+        checkAppVersion();
+        const verTimer = setInterval(checkAppVersion, 20000);
+
+        const onSwMessage = (ev: MessageEvent) => {
+            if (ev.data?.type === "SW_UPDATED") {
+                setUpdateAvailable(true);
             }
         };
-        // Small delay to let driverProfileId state settle
-        const t = setTimeout(checkPendingOffers, 1500);
-        return () => clearTimeout(t);
-    }, [user, buildIncomingOffer, playChimeSound]);
+        if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+            navigator.serviceWorker.addEventListener("message", onSwMessage);
+        }
+
+        let updateChannel: BroadcastChannel | null = null;
+        try {
+            updateChannel = new BroadcastChannel("africab_update");
+            updateChannel.onmessage = (ev) => {
+                if (ev.data?.type === "NEW_VERSION") {
+                    setUpdateAvailable(true);
+                }
+            };
+        } catch {}
+
+        return () => {
+            active = false;
+            clearInterval(verTimer);
+            if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+                navigator.serviceWorker.removeEventListener("message", onSwMessage);
+            }
+            updateChannel?.close();
+        };
+    }, []);
 
     // Rotating Motivational Message: Auto-rotates every 6 seconds with smooth fade transition
     useEffect(() => {
@@ -910,6 +1005,8 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
             const data = await res.json();
 
             if (Array.isArray(data)) {
+                setLastSyncedAt(new Date());
+
                 // 1. Find my active ride (Assigned / Pending / Accepted / Arrived / In Progress)
                 const myActiveRide = data.find(r =>
                     (
@@ -928,20 +1025,15 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                 // Play chime and trigger alert modal if a new assigned ride alert arrives
                 if (myActiveRide && (!prevActive || prevActive.id !== myActiveRide.id) && (myActiveRide.status === "ASSIGNED" || myActiveRide.status === "PENDING")) {
                     playChimeSound();
+                    if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+                        new Notification("🚖 New Assigned AfriCab Ride!", {
+                            body: `Passenger: ${myActiveRide.rider?.name || myActiveRide.guestName || "Passenger"} • Pickup: ${myActiveRide.originAddress}`,
+                            icon: "/favicon.ico",
+                        });
+                    }
                     if (!incomingOfferRef.current) {
                         const offer = buildIncomingOffer(myActiveRide, 45);
-                        setIncomingOffer(offer);
-                        if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-                        let secondsLeft = 45;
-                        countdownTimerRef.current = setInterval(() => {
-                            secondsLeft -= 1;
-                            if (secondsLeft <= 0) {
-                                clearInterval(countdownTimerRef.current!);
-                                setIncomingOffer(null);
-                            } else {
-                                setIncomingOffer((prev) => prev ? { ...prev, countdown: secondsLeft } : null);
-                            }
-                        }, 1000);
+                        triggerOfferCountdown(offer);
                     }
                 }
 
@@ -977,8 +1069,30 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                 );
                 setCompletedRides(myCompleted);
 
-                // 3. Find available requested rides
+                // 3. Find open unassigned requested rides & notify immediately when new request enters pool
                 const requests = data.filter(r => r.status === "REQUESTED" && !r.driverId);
+                const newPoolRequests = requests.filter(r => !seenPoolRideIdsRef.current.has(r.id));
+
+                if (newPoolRequests.length > 0 && isOnline && approvalStatus !== "REJECTED") {
+                    const newest = newPoolRequests[0];
+                    if (hasLoadedInitialRidesRef.current || requests.length > 0) {
+                        if (!myActiveRide) {
+                            playChimeSound();
+                            if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+                                new Notification("🚖 New Ride Request Near You!", {
+                                    body: `Pickup: ${newest.originAddress} • Dropoff: ${newest.destAddress}`,
+                                    icon: "/favicon.ico",
+                                });
+                            }
+                            if (!incomingOfferRef.current && !activeRideRef.current) {
+                                triggerOfferCountdown(buildIncomingOffer(newest, 45));
+                            }
+                        }
+                    }
+                }
+
+                seenPoolRideIdsRef.current = new Set(requests.map(r => r.id));
+                hasLoadedInitialRidesRef.current = true;
                 setAvailableRides(requests);
             }
         } catch {
@@ -986,15 +1100,43 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         } finally {
             setLoading(false);
         }
-    }, [driverProfileId, user, playCancelSound]);
+    }, [driverProfileId, user, isOnline, approvalStatus, playCancelSound, playChimeSound, buildIncomingOffer, triggerOfferCountdown]);
 
     useEffect(() => {
-        if (user) {
+        if (!user) return;
+
+        const syncNow = () => {
             fetchRides(user.id);
-            const interval = setInterval(() => fetchRides(user.id), 3000);
-            return () => clearInterval(interval);
-        }
-    }, [user, fetchRides]);
+            checkPendingOffers();
+        };
+
+        syncNow();
+        const interval = setInterval(syncNow, 2500);
+
+        // Instant auto-refresh on focus, tab restore, reconnect, or cross-tab dispatch events
+        let dispatchChannel: BroadcastChannel | null = null;
+        try {
+            dispatchChannel = new BroadcastChannel("africab_dispatch");
+            dispatchChannel.onmessage = () => {
+                syncNow();
+            };
+        } catch {}
+
+        const onVisible = () => {
+            if (document.visibilityState === "visible") syncNow();
+        };
+        window.addEventListener("focus", syncNow);
+        window.addEventListener("online", syncNow);
+        document.addEventListener("visibilitychange", onVisible);
+
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener("focus", syncNow);
+            window.removeEventListener("online", syncNow);
+            document.removeEventListener("visibilitychange", onVisible);
+            dispatchChannel?.close();
+        };
+    }, [user, fetchRides, checkPendingOffers]);
 
     // Atomic Ride Acceptance via /api/rides/accept
     const handleAcceptRide = async (rideId: string) => {
@@ -1370,6 +1512,10 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
             } catch { }
         }
         if (newStatus) {
+            if (user?.id) {
+                fetchRides(user.id);
+                checkPendingOffers();
+            }
             try {
                 if (typeof navigator !== "undefined" && navigator?.geolocation) {
                     navigator.geolocation.getCurrentPosition((pos) => {
@@ -1449,12 +1595,46 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                     <div className="flex items-center gap-2 min-w-0">
                         <div className={`w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full shrink-0 ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
                         <span className="font-black text-[10px] sm:text-xs uppercase tracking-wider text-slate-800 truncate">
-                            <span className="hidden sm:inline">{isOnline ? 'Active & Receiving Dispatch Requests' : 'You are currently Offline'}</span>
-                            <span className="sm:hidden">{isOnline ? 'Active & Online' : 'Offline'}</span>
+                            <span className="hidden sm:inline">{isOnline ? 'Active & Auto-Syncing Requests' : 'You are currently Offline'}</span>
+                            <span className="sm:hidden">{isOnline ? 'Online · Auto-Sync' : 'Offline'}</span>
                         </span>
+                        {lastSyncedAt && (
+                            <span className="hidden md:inline text-[10px] font-mono text-slate-400 shrink-0">
+                                • {lastSyncedAt.toLocaleTimeString()}
+                            </span>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                setManualSyncing(true);
+                                if (user?.id) await Promise.all([fetchRides(user.id), checkPendingOffers(), fetchWallet()]);
+                                setTimeout(() => setManualSyncing(false), 400);
+                            }}
+                            className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full font-black text-[10px] sm:text-xs uppercase tracking-wider bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition-all shadow-sm active:scale-95"
+                            title="Refresh Ride Requests"
+                        >
+                            <RefreshCw size={12} className={`text-emerald-700 shrink-0 ${manualSyncing ? "animate-spin" : ""}`} />
+                            <span className="hidden sm:inline">Sync</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            disabled={updatingApp}
+                            onClick={handleDriverAppUpdate}
+                            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-full font-black text-[10px] sm:text-xs uppercase tracking-wider transition-all shadow-sm active:scale-95 ${
+                                updateAvailable
+                                    ? "bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-500 animate-pulse"
+                                    : "bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300"
+                            }`}
+                            title="Pull Latest App Update & Reload Dashboard"
+                        >
+                            <Sparkles size={12} className="shrink-0" />
+                            <span>{updatingApp ? "Updating..." : updateAvailable ? "Update Ready" : "Update"}</span>
+                        </button>
+
                         <button
                             type="button"
                             onClick={() => setIsPasswordModalOpen(true)}
@@ -1502,6 +1682,33 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                     </div>
                 </div>
             </div>
+
+            {/* ─── Live Update Banner (Click Update to Activate New Features) ────── */}
+            {updateAvailable && (
+                <div className="bg-emerald-700 text-white px-4 py-3.5 border-b border-emerald-500 shadow-md">
+                    <div className="container mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 text-left">
+                            <div className="w-9 h-9 bg-emerald-600 rounded-xl flex items-center justify-center shrink-0 border border-emerald-400">
+                                <Sparkles size={18} className="text-amber-300 animate-pulse" />
+                            </div>
+                            <div>
+                                <p className="text-xs font-black uppercase tracking-wider">New Dispatch System Update Available</p>
+                                <p className="text-[11px] text-emerald-100 font-medium">
+                                    Click Update now to load real-time auto-refresh and instant passenger request alerts.
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            disabled={updatingApp}
+                            onClick={handleDriverAppUpdate}
+                            className="shrink-0 px-5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-all cursor-pointer active:scale-95"
+                        >
+                            {updatingApp ? "Updating..." : "Update Dashboard Now"}
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* ─── Approval Status Banner (PENDING / REJECTED) ────────────────────── */}
             {approvalStatus === "PENDING" && (
@@ -3147,7 +3354,24 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                     ))}
                                 </div>
                             ) : (
-                                <div className="bg-slate-50 p-12 rounded-3xl border border-slate-200 text-center flex flex-col items-center justify-center space-y-4">
+                                <div className="bg-slate-50 p-8 sm:p-12 rounded-3xl border border-slate-200 text-center flex flex-col items-center justify-center space-y-4">
+                                    {walletData && walletData.eligible === false && (
+                                        <div className="w-full max-w-lg mb-2 p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                            <div className="text-xs">
+                                                <p className="font-black uppercase tracking-wider text-amber-900">Wallet Top-Up Required for Open Pool Rides</p>
+                                                <p className="text-amber-800 mt-0.5 font-medium">
+                                                    Balance: <strong>{Number(walletData.balance ?? 0).toFixed(0)} LRD</strong> (min required: <strong>{Number(walletData.minBalance ?? 500).toFixed(0)} LRD</strong>). Direct dispatch assignments still appear automatically.
+                                                </p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => { setShowWalletTab(true); fetchWallet(); }}
+                                                className="shrink-0 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-[11px] uppercase tracking-wider"
+                                            >
+                                                Fund Wallet
+                                            </button>
+                                        </div>
+                                    )}
                                     <div className={`w-16 h-16 rounded-2xl flex items-center justify-center transition-all ${isOnline ? 'bg-amber-100 text-slate-950' : 'bg-slate-200 text-slate-400'}`}>
                                         <Car size={32} />
                                     </div>
@@ -3156,7 +3380,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                             {isOnline ? 'Waiting for passenger requests...' : 'You are currently offline'}
                                         </h3>
                                         <p className="text-xs text-slate-500 max-w-sm">
-                                            {isOnline ? 'New trip requests in your area will appear here automatically.' : 'Click "Go Online" above to start receiving ride requests.'}
+                                            {isOnline ? 'New trip requests and direct assignments auto-refresh every few seconds.' : 'Click "Go Online" above to start receiving ride requests.'}
                                         </p>
                                     </div>
                                 </div>

@@ -37,7 +37,7 @@ const Map = dynamic(() => import('@/components/MapComponent'), {
 interface Ride {
     id: string;
     driverId?: string;
-    status: "REQUESTED" | "ACCEPTED" | "EN_ROUTE" | "ARRIVED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "AWAITING_CONFIRMATION";
+    status: "PENDING" | "ASSIGNED" | "REQUESTED" | "ACCEPTED" | "EN_ROUTE" | "ARRIVED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "AWAITING_CONFIRMATION";
     originAddress: string;
     destAddress: string;
     fare: number;
@@ -181,15 +181,18 @@ export default function DispatchPage() {
         try {
             const res = await fetch(`/api/rides?_t=${Date.now()}`, { cache: "no-store", headers: getHeaders() });
             const data = await res.json();
-            if (res.ok) {
-                const newRequested = data.filter((r: Ride) => r.status === "REQUESTED");
-                const currentRequestedIds = new Set(newRequested.map((r: Ride) => r.id));
-                
+            if (res.ok && Array.isArray(data)) {
+                setError(null);
+                const newPending = data.filter((r: Ride) => r.status === "REQUESTED" || r.status === "ASSIGNED" || r.status === "PENDING");
+                const currentRequestedIds = new Set(newPending.map((r: Ride) => r.id));
+
                 let hasNew = false;
                 if (previousRidesRef.current.size > 0) {
-                    newRequested.forEach((r: Ride) => {
+                    newPending.forEach((r: Ride) => {
                         if (!previousRidesRef.current.has(r.id)) hasNew = true;
                     });
+                } else if (newPending.length > 0 && !loading) {
+                    hasNew = true;
                 }
                 if (hasNew) {
                     playChime();
@@ -198,7 +201,7 @@ export default function DispatchPage() {
                 previousRidesRef.current = currentRequestedIds as any;
                 setRides(data);
             } else {
-                setError(data.error);
+                setError(data?.error || "Unable to fetch rides from server");
             }
         } catch (e) {
             setError("Failed to fetch rides");
@@ -274,7 +277,7 @@ export default function DispatchPage() {
             sse.onmessage = (event) => {
                 try {
                     const payload = JSON.parse(event.data);
-                    if (["RIDE_REQUESTED", "RIDE_CANCELLED", "RIDE_ACCEPTED", "DRIVER_ASSIGNED", "DRIVER_ARRIVED", "RIDE_STARTED", "RIDE_COMPLETED", "WALLET_UPDATED", "DRIVER_ONLINE", "DRIVER_OFFLINE", "LOCATION_UPDATED"].includes(payload.type)) {
+                    if (["RIDE_REQUESTED", "RIDE_CREATED", "RIDE_OFFER_RECEIVED", "RIDE_CANCELLED", "RIDE_ACCEPTED", "DRIVER_ASSIGNED", "DRIVER_ARRIVED", "RIDE_STARTED", "RIDE_COMPLETED", "RIDE_UPDATED", "WALLET_UPDATED", "DRIVER_ONLINE", "DRIVER_OFFLINE", "LOCATION_UPDATED"].includes(payload.type)) {
                         fetchRides();
                         fetchStats();
                         if (payload.type === "DRIVER_ONLINE" || payload.type === "DRIVER_OFFLINE" || payload.type === "LOCATION_UPDATED") {
@@ -285,13 +288,39 @@ export default function DispatchPage() {
             };
         } catch {}
 
+        // Cross-tab instant synchronization via BroadcastChannel & focus recovery
+        let dispatchChannel: BroadcastChannel | null = null;
+        const syncAll = () => {
+            fetchRides();
+            fetchStats();
+            fetchDrivers();
+        };
+        try {
+            dispatchChannel = new BroadcastChannel("africab_dispatch");
+            dispatchChannel.onmessage = () => {
+                fetchRides();
+                fetchStats();
+            };
+        } catch {}
+
+        const onFocusOrVisible = () => {
+            if (document.visibilityState === "visible") {
+                syncAll();
+            }
+        };
+        window.addEventListener("focus", syncAll);
+        document.addEventListener("visibilitychange", onFocusOrVisible);
+
         const interval = setInterval(() => {
             fetchRides();
             fetchStats();
-        }, 4000);
+        }, 3000);
 
         return () => {
             clearInterval(interval);
+            window.removeEventListener("focus", syncAll);
+            document.removeEventListener("visibilitychange", onFocusOrVisible);
+            if (dispatchChannel) dispatchChannel.close();
             if (sse) sse.close();
         };
     }, []);
@@ -347,6 +376,12 @@ export default function DispatchPage() {
                 addToast("Driver assigned!");
                 setIsAssignModalOpen(false);
                 fetchRides();
+                fetchStats();
+                try {
+                    const ch = new BroadcastChannel("africab_dispatch");
+                    ch.postMessage({ type: "DRIVER_ASSIGNED", rideId: selectedRideForAssignment.id, driverId });
+                    ch.close();
+                } catch {}
             }
         } catch (error) {
             alert("Error assigning driver");
@@ -423,6 +458,8 @@ export default function DispatchPage() {
     };
 
     const ACTIVE_RIDE_STATUSES = new Set([
+        "PENDING",
+        "ASSIGNED",
         "REQUESTED",
         "ACCEPTED",
         "EN_ROUTE",
@@ -431,10 +468,16 @@ export default function DispatchPage() {
         "AWAITING_CONFIRMATION",
     ]);
     const ROUTE_RIDE_STATUSES = new Set([
+        "ASSIGNED",
         "ACCEPTED",
         "EN_ROUTE",
         "ARRIVED",
         "IN_PROGRESS",
+    ]);
+    const PENDING_RIDE_STATUSES = new Set([
+        "REQUESTED",
+        "ASSIGNED",
+        "PENDING",
     ]);
 
     const isDriverOnline = (drv: Driver) =>
@@ -458,12 +501,12 @@ export default function DispatchPage() {
 
     const onlineDriversCount = drivers.filter(d => isDriverOnline(d) || isDriverBusy(d)).length;
     const driversWithGpsCount = drivers.filter(d => Boolean(d.currentLat && d.currentLng)).length;
-    const pendingRidesCount = rides.filter(r => r.status === "REQUESTED").length;
-    const activeTripsCount = rides.filter(r => ROUTE_RIDE_STATUSES.has(r.status)).length;
+    const pendingRidesCount = rides.filter(r => PENDING_RIDE_STATUSES.has(r.status)).length;
+    const activeTripsCount = rides.filter(r => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(r.status)).length;
 
     const filteredRides = [...rides]
         .filter(r => {
-            if (filter === "REQUESTED") return r.status === "REQUESTED";
+            if (filter === "REQUESTED") return PENDING_RIDE_STATUSES.has(r.status);
             if (filter === "ACTIVE") return ROUTE_RIDE_STATUSES.has(r.status) || r.status === "AWAITING_CONFIRMATION";
             if (filter === "COMPLETED") return r.status === "COMPLETED";
             return true;
@@ -647,6 +690,23 @@ export default function DispatchPage() {
                     </button>
                 </div>
             </div>
+
+            {/* Visible Error Banner if API sync fails */}
+            {error && (
+                <div className="bg-red-50 border border-red-200 text-red-700 px-5 py-3.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs font-bold">
+                    <div className="flex items-center gap-2">
+                        <AlertCircle size={16} className="text-red-600 shrink-0" />
+                        <span>Dispatch sync issue: {error}</span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => { fetchRides(); fetchStats(); fetchDrivers(); }}
+                        className="px-3.5 py-1.5 rounded-xl bg-red-600 text-white font-black uppercase tracking-wider text-[10px] hover:bg-red-700 transition-all"
+                    >
+                        Retry Sync
+                    </button>
+                </div>
+            )}
 
             {/* Clean KPI Summary Strip (Never clips or overlaps map) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -941,12 +1001,14 @@ export default function DispatchPage() {
                                                     <Phone size={13} />
                                                 </a>
                                             )}
-                                            {ride.status === "REQUESTED" && (
+                                            {(ride.status === "REQUESTED" || ride.status === "ASSIGNED" || ride.status === "PENDING") && (
                                                 <>
                                                     {!ride.fare ? (
                                                         <button onClick={() => openFareModal(ride)} className="px-3 py-1.5 bg-yellow-400 text-slate-950 rounded-xl font-black text-[11px] uppercase tracking-wider hover:bg-yellow-300 shadow-sm">Set Fare</button>
                                                     ) : (
-                                                        <button onClick={() => openAssignModal(ride)} className="px-3 py-1.5 bg-slate-950 text-white rounded-xl font-black text-[11px] uppercase tracking-wider hover:bg-red-600 shadow-sm">Assign</button>
+                                                        <button onClick={() => openAssignModal(ride)} className="px-3 py-1.5 bg-slate-950 text-white rounded-xl font-black text-[11px] uppercase tracking-wider hover:bg-red-600 shadow-sm">
+                                                            {ride.driver ? "Reassign" : "Assign"}
+                                                        </button>
                                                     )}
                                                 </>
                                             )}

@@ -1020,6 +1020,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                 setActiveRide(newRide);
                 // Persist so page refresh doesn't lose the active ride
                 try { if (newRide?.id) localStorage.setItem("africab_active_ride_id", newRide.id); } catch { }
+                try {
+                    const ch = new BroadcastChannel("africab_dispatch");
+                    ch.postMessage({ type: "RIDE_REQUESTED", rideId: newRide?.id, driverId: newRide?.driverId });
+                    ch.close();
+                } catch { }
             } else {
                 const error = await res.json().catch(() => ({}));
                 try {
@@ -1047,6 +1052,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                         prevRideRef.current = guestRide;
                         setActiveRide(guestRide);
                         try { if (guestRide?.id) localStorage.setItem("africab_active_ride_id", guestRide.id); } catch { }
+                        try {
+                            const ch = new BroadcastChannel("africab_dispatch");
+                            ch.postMessage({ type: "RIDE_REQUESTED", rideId: guestRide?.id, driverId: guestRide?.driverId });
+                            ch.close();
+                        } catch { }
                         return;
                     }
                 } catch { }

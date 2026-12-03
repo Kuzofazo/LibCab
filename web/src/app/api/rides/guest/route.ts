@@ -3,9 +3,14 @@ import { prisma } from "@/lib/db";
 import bcrypt from "bcryptjs";
 import { rideStreamManager } from "@/lib/sse";
 import { DispatchEngine } from "@/services/dispatchEngine";
+import { ensureRideSchema } from "@/lib/rideSchema";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 export async function POST(req: Request) {
     try {
+        await ensureRideSchema();
         const body = await req.json();
         const {
             sessionId,
@@ -93,7 +98,13 @@ export async function POST(req: Request) {
             }
         }
 
-        // 4. Create Ride
+        // 4. Generate reference & share tokens then create Ride
+        const cryptoModule = await import("crypto");
+        const shareToken = cryptoModule.randomBytes(16).toString("hex");
+        const shareExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        const randomRefSuffix = cryptoModule.randomBytes(3).toString("hex").toUpperCase();
+        const bookingReference = `AC-${randomRefSuffix}`;
+
         const ride = await prisma.ride.create({
             data: {
                 riderId: guestUserId,
@@ -105,7 +116,13 @@ export async function POST(req: Request) {
                 vehicleType: vehicleType || "Car",
                 rideCategory: rideCategory || "Regular",
                 paymentMethod: payment || "MOMO",
+                customerPaymentPhone: phone || guestPhone,
                 status: initialStatus,
+                paymentStatus: "PENDING",
+                shareToken,
+                shareExpiresAt,
+                isSharingActive: true,
+                bookingReference,
                 fare: fare !== undefined && fare !== null ? parseFloat(String(fare)) : null,
                 originLat: (originLat !== undefined && originLat !== null && !isNaN(Number(originLat)) && Number(originLat) !== 0) ? parseFloat(String(originLat)) : 6.3156,
                 originLng: (originLng !== undefined && originLng !== null && !isNaN(Number(originLng)) && Number(originLng) !== 0) ? parseFloat(String(originLng)) : -10.8074,
@@ -113,13 +130,39 @@ export async function POST(req: Request) {
                 destLng: (destLng !== undefined && destLng !== null && !isNaN(Number(destLng)) && Number(destLng) !== 0) ? parseFloat(String(destLng)) : -10.7900,
             },
             include: {
+                rider: { select: { id: true, name: true, phone: true, email: true } },
                 driver: {
                     include: {
-                        user: { select: { name: true, phone: true } }
+                        user: { select: { id: true, name: true, phone: true } }
                     }
                 }
             }
         });
+
+        // Create Dispatcher Log so Admin notification bell alerts immediately
+        try {
+            await prisma.dispatcherLog.create({
+                data: {
+                    action: "RIDE_REQUESTED",
+                    details: JSON.stringify({
+                        rideId: ride.id,
+                        bookingReference: ride.bookingReference,
+                        clientName: ride.guestName || "Guest Customer",
+                        guestPhone: ride.guestPhone,
+                        originAddress: ride.originAddress,
+                        destAddress: ride.destAddress,
+                        vehicleType: ride.vehicleType,
+                        rideCategory: ride.rideCategory,
+                        paymentMethod: ride.paymentMethod,
+                        driverId: resolvedDriverProfileId,
+                        driverName: ride.driver?.user?.name,
+                        fare: ride.fare,
+                    })
+                }
+            });
+        } catch (logErr) {
+            console.warn("Guest dispatcherLog notice:", logErr);
+        }
 
         // 5. Broadcast to live SSE stream for real-time dispatchers & admins
         try {
@@ -162,9 +205,17 @@ export async function POST(req: Request) {
                     timestamp: new Date().toISOString()
                 });
 
-                // Also fire DRIVER_ASSIGNED for broader awareness
+                // Also fire DRIVER_ASSIGNED & RIDE_REQUESTED for Admin Dispatch & Driver awareness
                 rideStreamManager.publish({
                     type: "DRIVER_ASSIGNED",
+                    rideId: ride.id,
+                    driverId: resolvedDriverProfileId,
+                    data: ride,
+                    timestamp: new Date().toISOString()
+                });
+
+                rideStreamManager.publish({
+                    type: "RIDE_REQUESTED",
                     rideId: ride.id,
                     driverId: resolvedDriverProfileId,
                     data: ride,

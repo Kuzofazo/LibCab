@@ -5,9 +5,14 @@ import bcrypt from "bcryptjs";
 import { idempotencyStore } from "@/lib/idempotency";
 import { rideStreamManager } from "@/lib/sse";
 import { DispatchEngine } from "@/services/dispatchEngine";
+import { ensureRideSchema } from "@/lib/rideSchema";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 export async function GET(req: Request) {
     try {
+        await ensureRideSchema();
         const user = await verifyJWT(req);
         if (!user) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -84,6 +89,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
     try {
+        await ensureRideSchema();
         const user = await verifyJWT(req);
         if (!user) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -307,7 +313,7 @@ export async function POST(req: Request) {
             await prisma.dispatcherLog.create({
                 data: {
                     dispatcherId: user.userId,
-                    action: isRideScheduled ? "SCHEDULED_RIDE_BOOKED" : (initialStatus === "ACCEPTED" ? "RIDE_DIRECT_MATCHED" : "RIDE_REQUESTED"),
+                    action: isRideScheduled ? "SCHEDULED_RIDE_BOOKED" : "RIDE_REQUESTED",
                     details: JSON.stringify({
                         rideId: newRide.id,
                         bookingReference: newRide.bookingReference,
@@ -377,9 +383,17 @@ export async function POST(req: Request) {
                     timestamp: new Date().toISOString(),
                 });
 
-                // 3. Also publish DRIVER_ASSIGNED for broader dashboard awareness
+                // 3. Also publish DRIVER_ASSIGNED & RIDE_REQUESTED for Admin Dispatch and Driver dashboards
                 rideStreamManager.publish({
                     type: "DRIVER_ASSIGNED",
+                    rideId: newRide.id,
+                    driverId: resolvedDriverProfileId,
+                    data: newRide,
+                    timestamp: new Date().toISOString(),
+                });
+
+                rideStreamManager.publish({
+                    type: "RIDE_REQUESTED",
                     rideId: newRide.id,
                     driverId: resolvedDriverProfileId,
                     data: newRide,

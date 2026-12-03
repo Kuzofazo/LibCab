@@ -24,7 +24,7 @@ export async function GET(req: Request) {
             prisma.user.count({ where: { role: 'DRIVER' } }),
             prisma.driverProfile.count({ where: { approvalStatus: 'APPROVED' } }),
             prisma.driverProfile.count({ where: { isOnline: true } }),
-            prisma.ride.count({ where: { status: 'REQUESTED', isArchived: false } }),
+            prisma.ride.count({ where: { status: { in: ['REQUESTED', 'ASSIGNED', 'PENDING'] }, isArchived: false } }),
             prisma.ride.count({ where: { status: 'COMPLETED', isArchived: false } }),
             prisma.ride.aggregate({
                 where: { paymentStatus: 'PAID', isArchived: false },
