@@ -15,11 +15,11 @@
  *     gets refreshed.
  */
 
-const CACHE_NAME = "africab-v1";
+const CACHE_NAME = "africab-v3";
 
 /* ── Install: activate without waiting for old tabs to close ────────────── */
 self.addEventListener("install", (event) => {
-  self.skipWaiting();
+  event.waitUntil(self.skipWaiting());
 });
 
 /* ── Activate: claim clients + notify them to reload ────────────────────── */

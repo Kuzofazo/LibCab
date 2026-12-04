@@ -41,18 +41,29 @@ export async function GET(req: Request) {
 
                 if (dp) {
                     driverProfileId = dp.id;
-                    isApproved = dp.approvalStatus === "APPROVED";
+                    isApproved = !dp.approvalStatus || dp.approvalStatus === "APPROVED";
                     isOnline = dp.isOnline;
+
+                    if (isApproved) {
+                        const { ensureDriverWallet } = await import("@/lib/walletService");
+                        await ensureDriverWallet(driverProfileId, {
+                            userId: user.userId,
+                            email: user.email,
+                        }).catch(() => null);
+                    }
                 }
 
                 const { checkDriverEligibility } = await import("@/lib/walletService");
                 const eligibility = await checkDriverEligibility(driverProfileId);
 
                 if (!isApproved || !isOnline || !eligibility.eligible) {
-                    // Ineligible drivers only see rides assigned to them; they cannot receive unassigned requests
+                    // Ineligible or offline drivers still receive rides directly assigned to them
                     whereClause = {
                         isArchived: false,
-                        driverId: driverProfileId,
+                        OR: [
+                            { driverId: driverProfileId },
+                            { driverId: user.userId },
+                        ],
                     };
                 }
             } catch (err) {
@@ -341,10 +352,20 @@ export async function POST(req: Request) {
         // Trigger autonomous dispatch ONLY if not scheduled for later
         if (!isRideScheduled) {
             if (!resolvedDriverProfileId) {
-                // No driver selected: auto-dispatch to nearby drivers
-                DispatchEngine.autoDispatchRide(newRide.id).catch((err) =>
-                    console.error("Auto dispatch background task error:", err)
-                );
+                // No driver selected: wait cleanly for dispatch engine so RideOffers and push alerts persist before serverless exits
+                let dispatchTimer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    await Promise.race([
+                        DispatchEngine.autoDispatchRide(newRide.id),
+                        new Promise<void>((resolve) => {
+                            dispatchTimer = setTimeout(resolve, 4000);
+                        }),
+                    ]);
+                } catch (err) {
+                    console.error("Auto dispatch background task error:", err);
+                } finally {
+                    if (dispatchTimer) clearTimeout(dispatchTimer);
+                }
 
                 rideStreamManager.publish({
                     type: "RIDE_REQUESTED",

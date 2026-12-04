@@ -25,10 +25,12 @@
 
 import { useEffect, useRef, useCallback } from "react";
 
-const POLL_INTERVAL_MS = 60_000; // check every 60 seconds
-const RELOAD_DELAY_MS = 4_000;   // time to show the toast before reloading
+const POLL_INTERVAL_MS = 15_000; // check every 15 seconds while active
+const RELOAD_DELAY_MS = 1_200;   // brief toast visibility before auto-reload
 const BROADCAST_CHANNEL_NAME = "africab_update";
 const VERSION_API = "/api/app/version";
+const BUNDLED_BUILD_SHA = process.env.NEXT_PUBLIC_APP_BUILD_SHA || "";
+const RELOAD_GUARD_KEY = "africab_reloaded_version";
 
 // Inject a floating toast into the DOM imperatively (no React portal needed)
 function showUpdateToast(onReload: () => void) {
@@ -125,13 +127,23 @@ export default function AppUpdateWatcher() {
   const reloadScheduledRef = useRef(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
-  const forceReload = useCallback(async () => {
+  const forceReload = useCallback(async (targetVersion?: string) => {
     if (reloadScheduledRef.current) return;
     reloadScheduledRef.current = true;
     try {
+      if (targetVersion && typeof sessionStorage !== "undefined") {
+        sessionStorage.setItem(RELOAD_GUARD_KEY, targetVersion);
+      }
       if ("serviceWorker" in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        await Promise.all(
+          regs.map(async (r) => {
+            await r.update().catch(() => {});
+            if (r.waiting) {
+              r.waiting.postMessage({ type: "SKIP_WAITING" });
+            }
+          })
+        );
       }
       if ("caches" in window) {
         const names = await caches.keys();
@@ -141,45 +153,63 @@ export default function AppUpdateWatcher() {
     window.location.reload();
   }, []);
 
-  const scheduleReload = useCallback(() => {
-    if (reloadScheduledRef.current) return;
-    showUpdateToast(forceReload);
-    setTimeout(forceReload, RELOAD_DELAY_MS);
-  }, [forceReload]);
+  const scheduleReload = useCallback(
+    (targetVersion?: string) => {
+      if (reloadScheduledRef.current) return;
+      if (targetVersion && typeof sessionStorage !== "undefined") {
+        if (sessionStorage.getItem(RELOAD_GUARD_KEY) === targetVersion) {
+          return;
+        }
+      }
+      showUpdateToast(() => forceReload(targetVersion));
+      setTimeout(() => forceReload(targetVersion), RELOAD_DELAY_MS);
+    },
+    [forceReload]
+  );
 
   const checkVersion = useCallback(async () => {
-    // Skip polling when tab is hidden to save bandwidth/battery
+    // Skip background polling when tab is hidden
     if (document.visibilityState === "hidden") return;
 
     try {
-      const res = await fetch(VERSION_API, {
+      const res = await fetch(`${VERSION_API}?_t=${Date.now()}`, {
         method: "GET",
         cache: "no-store",
         headers: { "Cache-Control": "no-cache" },
       });
 
-      if (!res.ok) return; // network hiccup — try again next poll
+      if (!res.ok) return;
 
       const { version } = (await res.json()) as { version: string; ts: number };
+      if (!version) return;
+
+      // 1. Cold-open / cached-bundle check: if this bundle's build SHA lags behind live server, update right away
+      if (
+        BUNDLED_BUILD_SHA &&
+        BUNDLED_BUILD_SHA !== "dev-local" &&
+        version !== BUNDLED_BUILD_SHA
+      ) {
+        currentVersionRef.current = version;
+        scheduleReload(version);
+        return;
+      }
 
       if (currentVersionRef.current === null) {
-        // First load — store baseline; do NOT reload
         currentVersionRef.current = version;
         return;
       }
 
+      // 2. Running-tab check: server redeployed while tab stayed open / bfcache-suspended
       if (version !== currentVersionRef.current) {
-        // New deployment detected!
         currentVersionRef.current = version;
 
-        // Notify all other open tabs via BroadcastChannel
         try {
           channelRef.current?.postMessage({ type: "NEW_VERSION", version });
         } catch {
           // BroadcastChannel may not be available in all environments
         }
 
-        scheduleReload();
+        scheduleReload(version);
       }
     } catch {
       // Silent fail — network may be temporarily unavailable
@@ -192,23 +222,60 @@ export default function AppUpdateWatcher() {
   }, [checkVersion]);
 
   useEffect(() => {
-    // Initial version fetch (baseline)
+    // Initial version fetch
     checkVersion();
-
-    // Set up recurring poll
     startPolling();
 
-    // Pause/resume polling when tab visibility changes
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        // Check immediately on tab focus — catches updates while tab was backgrounded
-        checkVersion();
-        startPolling();
-      } else {
-        if (pollingTimerRef.current) clearInterval(pollingTimerRef.current);
+    // Register network-first Service Worker cleanly & listen for SW updates
+    let swMessageHandler: ((e: MessageEvent) => void) | null = null;
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/", updateViaCache: "none" })
+        .then((reg) => {
+          reg.update().catch(() => {});
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: "SKIP_WAITING" });
+          }
+        })
+        .catch(() => {});
+
+      swMessageHandler = (event: MessageEvent) => {
+        if (event.data?.type === "SW_UPDATED") {
+          scheduleReload();
+        }
+      };
+      navigator.serviceWorker.addEventListener("message", swMessageHandler);
+    }
+
+    const triggerImmediateSync = () => {
+      checkVersion();
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.getRegistrations().then((regs) => {
+          regs.forEach((r) => r.update().catch(() => {}));
+        }).catch(() => {});
       }
     };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        triggerImmediateSync();
+        startPolling();
+      } else if (pollingTimerRef.current) {
+        clearInterval(pollingTimerRef.current);
+      }
+    };
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      // Always re-check when mobile Chrome/Safari restores page from bfcache
+      if (event.persisted || document.visibilityState === "visible") {
+        triggerImmediateSync();
+      }
+    };
+
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", triggerImmediateSync);
+    window.addEventListener("online", triggerImmediateSync);
+    window.addEventListener("pageshow", onPageShow);
 
     // BroadcastChannel: reload this tab if another tab detected an update
     try {
@@ -216,16 +283,22 @@ export default function AppUpdateWatcher() {
       channelRef.current = channel;
       channel.onmessage = (event) => {
         if (event.data?.type === "NEW_VERSION") {
-          scheduleReload();
+          scheduleReload(event.data?.version);
         }
       };
     } catch {
-      // Not available in all environments (e.g. some iOS WebViews)
+      // Not available in all environments
     }
 
     return () => {
       if (pollingTimerRef.current) clearInterval(pollingTimerRef.current);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", triggerImmediateSync);
+      window.removeEventListener("online", triggerImmediateSync);
+      window.removeEventListener("pageshow", onPageShow);
+      if (swMessageHandler && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", swMessageHandler);
+      }
       channelRef.current?.close();
     };
   }, [checkVersion, startPolling, scheduleReload]);

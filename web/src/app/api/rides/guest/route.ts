@@ -264,10 +264,21 @@ export async function POST(req: Request) {
         }
 
         // 6. Trigger automatic driver dispatch engine if no driver directly selected
+        // Await bounded dispatch before returning so serverless runtimes do not cancel RideOffer creation
         if (!resolvedDriverProfileId) {
-            DispatchEngine.autoDispatchRide(ride.id).catch((err) =>
-                console.error("Guest ride auto-dispatch error:", err)
-            );
+            let dispatchTimer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                await Promise.race([
+                    DispatchEngine.autoDispatchRide(ride.id),
+                    new Promise<void>((resolve) => {
+                        dispatchTimer = setTimeout(resolve, 4000);
+                    }),
+                ]);
+            } catch (err) {
+                console.error("Guest ride auto-dispatch error:", err);
+            } finally {
+                if (dispatchTimer) clearTimeout(dispatchTimer);
+            }
         }
 
         return NextResponse.json({ ...ride, sessionId: activeSessionId });

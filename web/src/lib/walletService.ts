@@ -18,7 +18,7 @@ const WALLETS_FILE_PATH = path.join(process.cwd(), "src", "data", "driver-wallet
 
 let dbAvailable = true;
 let lastDbFailure = 0;
-const DB_RETRY_INTERVAL_MS = 60000; // Retry DB once every 60s if offline
+const DB_RETRY_INTERVAL_MS = 0; // Never poison subsequent live PostgreSQL reads after a transient error
 
 function isDbOnline(): boolean {
     if (!dbAvailable && Date.now() - lastDbFailure < DB_RETRY_INTERVAL_MS) {

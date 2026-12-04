@@ -15,9 +15,12 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   const version =
+    process.env.VERCEL_GIT_COMMIT_SHA ||
     process.env.NEXT_PUBLIC_BUILD_ID ||
     process.env.VERCEL_DEPLOYMENT_ID ||
-    process.env.VERCEL_GIT_COMMIT_SHA ||
+    (process.env.NEXT_PUBLIC_APP_BUILD_SHA && process.env.NEXT_PUBLIC_APP_BUILD_SHA !== "dev-local"
+      ? process.env.NEXT_PUBLIC_APP_BUILD_SHA
+      : undefined) ||
     // Dev fallback: stable per-process random token so it doesn't thrash in dev
     (global as Record<string, unknown>).__africab_dev_version as string ||
     (() => {

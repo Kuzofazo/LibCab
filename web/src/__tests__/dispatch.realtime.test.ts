@@ -71,6 +71,7 @@ vi.mock("@/services/pushNotificationService", () => ({
 
 vi.mock("@/lib/walletService", () => ({
     checkDriverEligibility: mockCheckEligibility,
+    ensureDriverWallet: vi.fn().mockResolvedValue(null),
 }));
 
 import { POST as createGuestRide } from "@/app/api/rides/guest/route";
@@ -202,5 +203,49 @@ describe("Customer -> Admin Dispatch -> Driver Real-Time Visibility", () => {
                 where: { isArchived: false },
             })
         );
+    });
+
+    it("unassigned guest ride awaits DispatchEngine.autoDispatchRide before returning HTTP 200", async () => {
+        mockPrisma.user.findUnique.mockResolvedValue({ id: "guest-u2", email: "guest@africab.com" });
+        mockPrisma.ride.create.mockResolvedValue({
+            id: "ride-guest-pool-1",
+            status: "REQUESTED",
+            driverId: null,
+            guestName: "Mary",
+            guestPhone: "0889999999",
+            originAddress: "Paynesville Red Light",
+            destAddress: "Waterside",
+            fare: 10,
+            vehicleType: "Car",
+            rideCategory: "Regular",
+            paymentMethod: "CASH",
+            bookingReference: "AC-POOL01",
+            driver: null,
+        });
+
+        let dispatchCompleted = false;
+        mockAutoDispatch.mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            dispatchCompleted = true;
+            return true;
+        });
+
+        const res = await createGuestRide(
+            new Request("http://localhost/api/rides/guest", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    pickup: "Paynesville Red Light",
+                    destination: "Waterside",
+                    guestName: "Mary",
+                    phone: "0889999999",
+                    fare: 10,
+                }),
+            })
+        );
+
+        expect(res.status).toBe(200);
+        expect(mockAutoDispatch).toHaveBeenCalledWith("ride-guest-pool-1");
+        expect(dispatchCompleted).toBe(true);
     });
 });

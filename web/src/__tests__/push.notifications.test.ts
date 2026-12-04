@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { DispatchEngine } from '../services/dispatchEngine';
+import { DispatchEngine, isVehicleTypeCompatible } from '../services/dispatchEngine';
 import { PushNotificationService } from '../services/pushNotificationService';
 import { prisma } from '../lib/db';
 import { rideStreamManager } from '../lib/sse';
@@ -313,6 +313,105 @@ describe('Real-Time Ride Requests & Push Notification Matching System', () => {
             expect(PushNotificationService.isExpoPushToken('ExpoPushToken[abcdef123456]')).toBe(true);
             expect(PushNotificationService.isExpoPushToken('invalid-token')).toBe(false);
             expect(PushNotificationService.isExpoPushToken('')).toBe(false);
+        });
+    });
+
+    describe('5. City-Wide Fallback & Liberian Fleet Vehicle Compatibility', () => {
+        it('matches Car requests with Sedan, SUV, Toyota Corolla, Jetour, Jeep, and Wanger while excluding bikes/trikes', () => {
+            expect(isVehicleTypeCompatible('Car', 'Sedan')).toBe(true);
+            expect(isVehicleTypeCompatible('Car', 'Wanger')).toBe(true);
+            expect(isVehicleTypeCompatible('Car', 'Toyota Corolla 2020')).toBe(true);
+            expect(isVehicleTypeCompatible('Car', 'Jetour')).toBe(true);
+            expect(isVehicleTypeCompatible('Car', 'Jeep')).toBe(true);
+            expect(isVehicleTypeCompatible('Comfort', 'VIP SUV')).toBe(true);
+            expect(isVehicleTypeCompatible('Car', 'Motorbike')).toBe(false);
+            expect(isVehicleTypeCompatible('Car', 'Keke')).toBe(false);
+            expect(isVehicleTypeCompatible('Bike', 'Sedan')).toBe(false);
+        });
+
+        it('dispatches city-wide to approved online drivers beyond 10km (e.g. Theo Paye) when no nearer driver exists', async () => {
+            vi.mocked(prisma.ride.findUnique).mockResolvedValue({
+                id: 'ride-airport-1',
+                status: 'REQUESTED',
+                driverId: null,
+                originAddress: 'Roberts International Airport (RIA)',
+                destAddress: 'Sinkor 12th Street',
+                originLat: 6.2339,
+                originLng: -10.3623,
+                destLat: 6.3000,
+                destLng: -10.7900,
+                fare: 45,
+                vehicleType: 'Car',
+                rideCategory: 'Regular',
+                rider: { name: 'Passenger One', phone: '0770001234' },
+            } as any);
+
+            vi.mocked(prisma.driverProfile.findMany).mockResolvedValue([
+                {
+                    id: 'dp-theo-paye',
+                    userId: 'u-theo',
+                    isOnline: true,
+                    approvalStatus: 'APPROVED',
+                    currentLat: 6.2935,
+                    currentLng: -10.7733, // ~46 km from RIA airport, maxDispatchRadiusKm is 10 km
+                    rating: 5.0,
+                    vehicleType: 'Sedan',
+                    vehicleModel: 'Wanger',
+                    licensePlate: 'A24245',
+                    maxDispatchRadiusKm: 10.0,
+                    pushToken: null,
+                    fcmToken: null,
+                    devicePlatform: 'web',
+                    soundEnabled: true,
+                    vibrationEnabled: true,
+                    user: { name: 'Theo Paye', phone: '0888111111', email: 'theopaye@africab.com' },
+                },
+                {
+                    id: 'dp-pending-driver',
+                    userId: 'u-pend',
+                    isOnline: true,
+                    approvalStatus: 'PENDING',
+                    currentLat: 6.2400,
+                    currentLng: -10.3700,
+                    rating: 5.0,
+                    vehicleType: 'Sedan',
+                    vehicleModel: 'Toyota',
+                    licensePlate: 'LB-000',
+                    maxDispatchRadiusKm: 50.0,
+                    pushToken: null,
+                    fcmToken: null,
+                    devicePlatform: 'web',
+                    soundEnabled: true,
+                    vibrationEnabled: true,
+                    user: { name: 'Pending Driver', phone: '0888222222', email: 'pending@africab.com' },
+                },
+            ] as any);
+
+            vi.spyOn(PushNotificationService, 'notifyDriversOfRideRequest').mockResolvedValue({
+                sent: 0,
+                skipped: 1,
+            });
+
+            const result = await DispatchEngine.broadcastRideOffers('ride-airport-1');
+
+            expect(result.offeredCount).toBe(1);
+            expect(prisma.rideOffer.upsert).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where: {
+                        rideId_driverId: {
+                            rideId: 'ride-airport-1',
+                            driverId: 'dp-theo-paye',
+                        },
+                    },
+                })
+            );
+            expect(rideStreamManager.publish).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    type: 'RIDE_OFFER_RECEIVED',
+                    rideId: 'ride-airport-1',
+                    driverId: 'dp-theo-paye',
+                })
+            );
         });
     });
 });

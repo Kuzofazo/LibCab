@@ -23,25 +23,124 @@ export interface MatchedDriver {
     vibrationEnabled: boolean;
 }
 
+const CAR_KEYWORDS = [
+    "car", "sedan", "taxi", "standard", "comfort", "vip", "regular",
+    "suv", "jeep", "jetour", "toyota", "corolla", "camry", "rav4",
+    "honda", "civic", "accord", "hyundai", "elantra", "sonata", "tucson",
+    "kia", "rio", "sportage", "nissan", "sunny", "almera", "altima",
+    "ford", "mazda", "mercedes", "benz", "bmw", "lexus", "wanger",
+    "mitsubishi", "changan", "peugeot", "isuzu", "suzuki", "volkswagen", "vw",
+    "chevrolet", "gmc", "subaru", "audi", "land rover", "range rover", "cab",
+    "pickup", "wagon", "van", "saloon", "hatchback", "crossover", "4wd", "4x4",
+];
+const BIKE_KEYWORDS = ["bike", "motorbike", "motorcycle", "okada", "scooter"];
+const TRIKE_KEYWORDS = ["tricycle", "keke", "tuktuk", "tuk-tuk", "rickshaw"];
+
+function matchesVehicleCategory(value: string, keywords: string[]): boolean {
+    return keywords.some((kw) => value === kw || value.includes(kw));
+}
+
 export function isVehicleTypeCompatible(requested?: string | null, offered?: string | null): boolean {
-    if (!requested || requested === "Any" || !offered) return true;
+    if (!requested || requested.toLowerCase().trim() === "any" || !offered) return true;
     const req = requested.toLowerCase().trim();
     const off = offered.toLowerCase().trim();
-    if (req === off) return true;
+    if (req === off || off === "any") return true;
 
-    // Car / Taxi / Sedan / Standard / Comfort / VIP compatibility
-    const carTypes = ["car", "sedan", "taxi", "standard", "comfort", "vip", "suv"];
-    if (carTypes.includes(req) && carTypes.includes(off)) return true;
+    if (matchesVehicleCategory(req, BIKE_KEYWORDS)) {
+        return matchesVehicleCategory(off, BIKE_KEYWORDS);
+    }
+    if (matchesVehicleCategory(req, TRIKE_KEYWORDS)) {
+        return matchesVehicleCategory(off, TRIKE_KEYWORDS);
+    }
+    if (matchesVehicleCategory(req, CAR_KEYWORDS)) {
+        return matchesVehicleCategory(off, CAR_KEYWORDS);
+    }
 
-    // Bike / Motorbike compatibility
-    const bikeTypes = ["bike", "motorbike", "motorcycle"];
-    if (bikeTypes.includes(req) && bikeTypes.includes(off)) return true;
+    return off.includes(req) || req.includes(off);
+}
 
-    // Tricycle / Keke compatibility
-    const trikeTypes = ["tricycle", "keke", "tuktuk"];
-    if (trikeTypes.includes(req) && trikeTypes.includes(off)) return true;
+async function filterDispatchWalletEligible<T extends { id: string; approvalStatus?: string | null }>(
+    drivers: T[]
+): Promise<T[]> {
+    const { checkDriverEligibility } = await import("@/lib/walletService");
+    const eligible: T[] = [];
+    for (const d of drivers) {
+        // Never dispatch ride offers to unapproved, pending, or rejected drivers
+        if (d.approvalStatus && d.approvalStatus !== "APPROVED") {
+            continue;
+        }
+        try {
+            const el = await checkDriverEligibility(d.id);
+            // Only block drivers explicitly suspended/frozen or with confirmed negative balance
+            const balance = typeof el.balance === "number" ? el.balance : 0;
+            if (el.walletStatus !== "SUSPENDED" && el.walletStatus !== "FROZEN" && balance >= 0) {
+                eligible.push(d);
+            }
+        } catch {
+            eligible.push(d);
+        }
+    }
+    return eligible;
+}
 
-    return false;
+async function findExpandedCityDrivers(
+    originLat: number,
+    originLng: number,
+    vehicleType?: string | null
+) {
+    const { calculateDistanceKm, calculateEtaMinutes } = await import("@/lib/geo");
+    const onlineDrivers = await prisma.driverProfile.findMany({
+        where: { isOnline: true },
+        include: {
+            user: {
+                select: {
+                    name: true,
+                    phone: true,
+                    email: true,
+                },
+            },
+        },
+    });
+
+    const approved = onlineDrivers.filter(
+        (d: any) => !d.approvalStatus || d.approvalStatus === "APPROVED"
+    );
+    const eligible = await filterDispatchWalletEligible(approved);
+
+    const EXPANDED_MAX_KM = 80;
+    const matched: any[] = [];
+
+    for (const driver of eligible) {
+        const vehicleCombined = `${driver.vehicleType || ""} ${driver.vehicleModel || ""}`.trim();
+        if (!isVehicleTypeCompatible(vehicleType, vehicleCombined || driver.vehicleType)) {
+            continue;
+        }
+
+        const hasGps =
+            typeof driver.currentLat === "number" &&
+            typeof driver.currentLng === "number" &&
+            driver.currentLat !== 0 &&
+            driver.currentLng !== 0;
+
+        const distanceKm = hasGps
+            ? calculateDistanceKm(originLat, originLng, driver.currentLat!, driver.currentLng!)
+            : 25;
+
+        if (distanceKm <= EXPANDED_MAX_KM) {
+            matched.push({
+                ...driver,
+                distanceKm,
+                etaMinutes: calculateEtaMinutes(distanceKm),
+            });
+        }
+    }
+
+    matched.sort((a, b) => {
+        if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+        return (b.rating || 5) - (a.rating || 5);
+    });
+
+    return matched;
 }
 
 export class DispatchEngine {
@@ -90,21 +189,7 @@ export class DispatchEngine {
 
             // Filter drivers by wallet balance eligibility:
             // Allow drivers unless explicitly suspended or negative balance
-            const { checkDriverEligibility } = await import("@/lib/walletService");
-            const eligibleDrivers: typeof availableDrivers = [];
-            for (const d of availableDrivers) {
-                try {
-                    const el = await checkDriverEligibility(d.id);
-                    // Only block drivers explicitly suspended/frozen or with negative balance
-                    // Treat undefined balance (no wallet yet) as 0 — allowed
-                    const balance = typeof el.balance === "number" ? el.balance : 0;
-                    if (el.walletStatus !== "SUSPENDED" && el.walletStatus !== "FROZEN" && balance >= 0) {
-                        eligibleDrivers.push(d);
-                    }
-                } catch {
-                    eligibleDrivers.push(d);
-                }
-            }
+            const eligibleDrivers = await filterDispatchWalletEligible(availableDrivers);
 
             const matched: MatchedDriver[] = [];
 
@@ -187,8 +272,8 @@ export class DispatchEngine {
             const originLat = ride.originLat || 6.3156;
             const originLng = ride.originLng || -10.8074;
 
-            // Match eligible nearby drivers within service radius
-            const nearbyDrivers = await this.findEligibleNearbyDrivers(
+            // Match eligible nearby drivers within service radius, falling back to city-wide online drivers if none are within 10km
+            let nearbyDrivers = await this.findEligibleNearbyDrivers(
                 originLat,
                 originLng,
                 ride.vehicleType,
@@ -196,7 +281,15 @@ export class DispatchEngine {
             );
 
             if (nearbyDrivers.length === 0) {
-                console.log(`No online drivers available within radius for ride ${rideId}`);
+                nearbyDrivers = await findExpandedCityDrivers(
+                    originLat,
+                    originLng,
+                    ride.vehicleType
+                );
+            }
+
+            if (nearbyDrivers.length === 0) {
+                console.log(`No online drivers available within radius or city-wide for ride ${rideId}`);
                 return { offeredCount: 0, drivers: [] };
             }
 

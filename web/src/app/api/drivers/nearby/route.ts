@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { findNearbyDrivers, getMonroviaSampleDrivers, DriverCoordinate } from "@/lib/geo";
 import { memoryCache } from "@/lib/cache";
+import { isVehicleTypeCompatible } from "@/services/dispatchEngine";
 
 export const dynamic = "force-dynamic";
 
@@ -86,16 +87,18 @@ export async function GET(req: Request) {
             }
         }
 
-        // 3. Optional filter by vehicle type if specified
+        // 3. Optional filter by vehicle type (supports Car/Sedan/SUV/brand strings consistently)
         if (vehicleTypeParam && vehicleTypeParam !== "ALL") {
-            const normalizedFilter = vehicleTypeParam.toLowerCase();
-            combinedDrivers = combinedDrivers.filter((d) => 
-                (d.vehicleType || "car").toLowerCase().includes(normalizedFilter)
+            combinedDrivers = combinedDrivers.filter((d) =>
+                isVehicleTypeCompatible(vehicleTypeParam, `${d.vehicleType || ""} ${d.vehicleModel || ""}`)
             );
         }
 
-        // 4. Calculate distance, ETA, enrich, and sort by proximity (closest first)
-        const nearbyDrivers = findNearbyDrivers(originLat, originLng, combinedDrivers, radiusKm);
+        // 4. Calculate distance, ETA, enrich, and sort by proximity (expand to 50km fallback if empty)
+        let nearbyDrivers = findNearbyDrivers(originLat, originLng, combinedDrivers, radiusKm);
+        if (nearbyDrivers.length === 0 && combinedDrivers.length > 0 && radiusKm < 50) {
+            nearbyDrivers = findNearbyDrivers(originLat, originLng, combinedDrivers, 50);
+        }
 
         const result = {
             success: true,
