@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { Navigation, Star, TrendingUp, Shield, Zap, Wallet, ArrowRight, User } from "lucide-react";
+import { Navigation, Star, TrendingUp, Shield, Wallet, ArrowRight, User } from "lucide-react";
 
 
 export default function Hero() {
@@ -12,21 +12,9 @@ export default function Hero() {
     const [pickup, setPickup] = useState("");
     const [destination, setDestination] = useState("");
     const [paymentMethod, setPaymentMethod] = useState("MOMO");
-    const [liteMode, setLiteMode] = useState(false);
     const [attemptedSubmit, setAttemptedSubmit] = useState(false);
 
     const isFormComplete = pickup.trim() !== "" && destination.trim() !== "";
-
-    useEffect(() => {
-        const storedLite = localStorage.getItem("liteMode") === "true";
-        setLiteMode(storedLite);
-    }, []);
-
-    const toggleLiteMode = () => {
-        const newValue = !liteMode;
-        setLiteMode(newValue);
-        localStorage.setItem("liteMode", String(newValue));
-    };
 
     const handleSeePrices = () => {
         setAttemptedSubmit(true);
@@ -41,17 +29,7 @@ export default function Hero() {
     };
 
     return (
-        <section className={`relative pt-28 pb-16 sm:pt-36 md:pt-48 md:pb-32 overflow-hidden transition-colors duration-500 ${liteMode ? 'bg-white' : 'bg-gradient-to-br from-white via-red-50/30 to-white'}`}>
-            {/* Lite Mode Toggle */}
-            <div className="fixed top-24 right-6 z-40">
-                <button
-                    onClick={toggleLiteMode}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-full text-[10px] font-black uppercase tracking-widest transition-all shadow-lg ${liteMode ? 'bg-red-600 text-white' : 'bg-white text-gray-900 border border-gray-100'}`}
-                >
-                    <Zap size={14} fill={liteMode ? "currentColor" : "none"} />
-                    {liteMode ? 'Lite Mode On' : 'Standard Mode'}
-                </button>
-            </div>
+        <section className="relative pt-28 pb-16 sm:pt-36 md:pt-48 md:pb-32 overflow-hidden transition-colors duration-500 bg-gradient-to-br from-white via-red-50/30 to-white">
             {/* Animated Background Elements */}
             <div className="absolute top-0 right-0 -mr-40 -mt-40 w-[800px] h-[800px] bg-gradient-to-br from-red-100 to-pink-100 rounded-full blur-3xl opacity-40 animate-pulse" />
             <div className="absolute bottom-0 left-0 -ml-40 -mb-40 w-[700px] h-[700px] bg-gradient-to-tr from-orange-100 to-red-100 rounded-full blur-3xl opacity-30" />
