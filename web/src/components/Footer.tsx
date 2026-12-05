@@ -80,8 +80,14 @@ export default function Footer() {
                     </div>
                 </div>
 
-                <div className="pt-8 border-t border-gray-800 flex flex-col sm:flex-row justify-between items-center gap-4 text-xs text-gray-500">
-                    <p>© {new Date().getFullYear()} LTP Services Inc. · AfriCab™ · Monrovia, Liberia</p>
+                <div className="pt-8 border-t border-gray-800 flex flex-col md:flex-row justify-between items-center gap-4 text-xs text-gray-500">
+                    <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-3 text-center sm:text-left">
+                        <p>© {new Date().getFullYear()} LTP Services Inc. · AfriCab™ · Monrovia, Liberia</p>
+                        <span className="hidden sm:inline text-gray-700">•</span>
+                        <p className="text-gray-400 font-semibold">
+                            Power By: <span className="text-white font-bold">AfriVertex</span>
+                        </p>
+                    </div>
                     <div className="flex flex-wrap justify-center gap-4 sm:gap-6">
                         <Link href="#" className="hover:text-white transition-colors">Privacy Policy</Link>
                         <Link href="#" className="hover:text-white transition-colors">Accessibility</Link>
