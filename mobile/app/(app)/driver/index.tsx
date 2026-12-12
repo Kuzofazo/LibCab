@@ -340,6 +340,16 @@ export default function DriverHome() {
         }
     };
 
+    // Real-time background polling fallback so mobile drivers receive popup + continuous alarm even without push
+    useEffect(() => {
+        if (!isOnline || !token || activeTrip || incomingOffer) return;
+        checkPendingOffers();
+        const interval = setInterval(() => {
+            checkPendingOffers();
+        }, 3000);
+        return () => clearInterval(interval);
+    }, [isOnline, token, activeTrip, incomingOffer, checkPendingOffers]);
+
     // Accept Ride Offer (Atomic & Concurrency-Safe)
     const handleAcceptOffer = async () => {
         if (!incomingOffer) return;

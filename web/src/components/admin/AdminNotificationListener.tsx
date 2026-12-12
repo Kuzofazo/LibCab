@@ -17,6 +17,20 @@ import {
     ExternalLink
 } from "lucide-react";
 import Link from "next/link";
+import {
+    initAudioAutoUnlock,
+    isAlertAudioUnlocked,
+    playAlertSound,
+    startAlertRingLoop,
+    stopAlertRingLoop,
+    subscribeAlertAudioState,
+    unlockAlertAudio,
+} from "@/lib/alertSound";
+import {
+    getDeviceNotificationPermission,
+    requestDeviceNotificationPermission,
+    showDeviceNotification,
+} from "@/lib/deviceNotifications";
 
 interface NotificationItem {
     id: string;
@@ -60,8 +74,12 @@ export default function AdminNotificationListener() {
     const [securityAlert, setSecurityAlert] = useState<NotificationItem | null>(null);
     const [isOpen, setIsOpen] = useState(false);
     const [soundEnabled, setSoundEnabled] = useState(true);
+    const [audioUnlocked, setAudioUnlocked] = useState(false);
+    const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">("default");
     const soundEnabledRef = useRef(true);
     const processedIdsRef = useRef<Set<string>>(new Set());
+    const ringLoopRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const ringStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const isAlarmDismissed = (alarmKey: string) => {
         try {
@@ -88,88 +106,66 @@ export default function AdminNotificationListener() {
 
     useEffect(() => {
         soundEnabledRef.current = soundEnabled;
+        if (!soundEnabled && ringLoopRef.current) {
+            stopAlertRingLoop(ringLoopRef.current);
+            ringLoopRef.current = null;
+        }
     }, [soundEnabled]);
 
-    // Synthesize audible chimes with Web Audio API
+    useEffect(() => {
+        const unbindUnlock = initAudioAutoUnlock();
+        const unsubState = subscribeAlertAudioState((ok) => setAudioUnlocked(ok));
+        setNotifPermission(getDeviceNotificationPermission());
+        setAudioUnlocked(isAlertAudioUnlocked());
+        return () => {
+            unbindUnlock();
+            unsubState();
+            stopAlertRingLoop(ringLoopRef.current);
+            if (ringStopTimerRef.current) clearTimeout(ringStopTimerRef.current);
+        };
+    }, []);
+
+    const stopAdminRing = () => {
+        if (ringLoopRef.current) {
+            stopAlertRingLoop(ringLoopRef.current);
+            ringLoopRef.current = null;
+        }
+        if (ringStopTimerRef.current) {
+            clearTimeout(ringStopTimerRef.current);
+            ringStopTimerRef.current = null;
+        }
+    };
+
+    const handleEnableAlertsAndTest = async () => {
+        await unlockAlertAudio();
+        const perm = await requestDeviceNotificationPermission();
+        setNotifPermission(perm);
+        setAudioUnlocked(isAlertAudioUnlocked());
+        playAlertSound("ADMIN_REQUEST");
+        if (perm === "granted") {
+            showDeviceNotification({
+                title: "🔔 AfriCab Admin Alerts Enabled",
+                body: "You will now receive instant popups & audio chimes whenever customers place a ride request.",
+                tag: "africab-admin-test",
+                url: "/admin/dispatch",
+                requireInteraction: false,
+            });
+        }
+    };
+
     const playNotificationSound = (type: "REQUEST" | "ACCEPTED" | "SOS") => {
         if (!soundEnabledRef.current) return;
-        try {
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = new AudioCtx();
-
-            if (type === "SOS") {
-                // High-urgency European/Emergency 2-tone siren (Hi-Lo pulse)
-                const now = ctx.currentTime;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.type = "sawtooth";
-                // Modulate frequency between 960Hz and 770Hz
-                for (let i = 0; i < 4; i++) {
-                    osc.frequency.setValueAtTime(960, now + i * 0.3);
-                    osc.frequency.setValueAtTime(770, now + i * 0.3 + 0.15);
-                }
-
-                gain.gain.setValueAtTime(0, now);
-                gain.gain.linearRampToValueAtTime(0.5, now + 0.05);
-                gain.gain.setValueAtTime(0.5, now + 1.1);
-                gain.gain.exponentialRampToValueAtTime(0.01, now + 1.3);
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.start(now);
-                osc.stop(now + 1.3);
-            } else if (type === "REQUEST") {
-                // High-priority alert sound (2-tone chime)
-                const osc1 = ctx.createOscillator();
-                const osc2 = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc1.type = "sine";
-                osc2.type = "triangle";
-
-                osc1.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
-                osc1.frequency.setValueAtTime(880.00, ctx.currentTime + 0.15); // A5
-
-                osc2.frequency.setValueAtTime(1174.66, ctx.currentTime); // D6
-                osc2.frequency.setValueAtTime(1760.00, ctx.currentTime + 0.15); // A6
-
-                gain.gain.setValueAtTime(0, ctx.currentTime);
-                gain.gain.linearRampToValueAtTime(0.4, ctx.currentTime + 0.05);
-                gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
-
-                osc1.connect(gain);
-                osc2.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc1.start(ctx.currentTime);
-                osc2.start(ctx.currentTime);
-                osc1.stop(ctx.currentTime + 0.5);
-                osc2.stop(ctx.currentTime + 0.5);
-            } else {
-                // Soft success confirmation chime
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.type = "sine";
-                osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
-                osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.1); // E5
-                osc.frequency.setValueAtTime(783.99, ctx.currentTime + 0.2); // G5
-
-                gain.gain.setValueAtTime(0, ctx.currentTime);
-                gain.gain.linearRampToValueAtTime(0.3, ctx.currentTime + 0.05);
-                gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.4);
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.start(ctx.currentTime);
-                osc.stop(ctx.currentTime + 0.4);
-            }
-        } catch (e) {
-            console.error("Audio playback warning:", e);
+        if (type === "SOS") {
+            playAlertSound("SOS");
+        } else if (type === "REQUEST") {
+            stopAdminRing();
+            ringLoopRef.current = startAlertRingLoop("ADMIN_REQUEST", 3200);
+            // Repeat up to 4 times (~12s) unless dismissed earlier
+            ringStopTimerRef.current = setTimeout(() => {
+                stopAdminRing();
+            }, 12500);
+        } else {
+            playAlertSound("ACCEPTED");
         }
     };
 
@@ -186,15 +182,35 @@ export default function AdminNotificationListener() {
             if (!isAlarmDismissed(item.id)) {
                 setEmergencySos(item);
                 playNotificationSound("SOS");
+                showDeviceNotification({
+                    title: item.title,
+                    body: item.message,
+                    tag: item.id,
+                    url: "/admin/dispatch",
+                    rideId: item.details?.rideId,
+                    requireInteraction: true,
+                });
             }
         } else {
             setActiveToast(item);
             playNotificationSound(item.type === "REQUEST" ? "REQUEST" : "ACCEPTED");
 
-            // Auto-dismiss standard active toast after 8 seconds
+            if (item.type === "REQUEST") {
+                showDeviceNotification({
+                    title: item.title,
+                    body: item.message,
+                    tag: `africab-admin-${item.details?.rideId || item.id}`,
+                    url: "/admin/dispatch",
+                    rideId: item.details?.rideId,
+                    requireInteraction: true,
+                });
+            }
+
+            // Keep ride request popup visible longer (25s) so admin never misses it
+            const dismissDelay = item.type === "REQUEST" ? 25000 : 8000;
             setTimeout(() => {
                 setActiveToast(curr => curr?.id === item.id ? null : curr);
-            }, 8000);
+            }, dismissDelay);
         }
     };
 
@@ -271,19 +287,25 @@ export default function AdminNotificationListener() {
                             });
                         }
                     } else if (eventType === "RIDE_REQUESTED" || eventType === "RIDE_CREATED") {
-                        const notifKey = `req-${rideId}`;
+                        const targetRideId = data.id || rideId;
+                        const notifKey = `req-${targetRideId}`;
                         if (!processedIdsRef.current.has(notifKey)) {
                             processedIdsRef.current.add(notifKey);
+                            const cName = data.rider?.name || data.guestName || data.clientName || "Client";
+                            const dName = data.driver?.user?.name || data.driverName;
 
                             pushNotification({
                                 id: notifKey,
                                 type: "REQUEST",
-                                title: "🚨 New Ride Request",
-                                message: `${data.rider?.name || data.guestName || "Client"} placed a ride request for ${data.vehicleType || "a vehicle"}.`,
+                                title: dName ? `🚨 Ride Request Placed for ${dName}` : "🚨 New Ride Request Placed",
+                                message: dName
+                                    ? `${cName} placed a ride request for driver ${dName} (${data.vehicleType || "Car"}).`
+                                    : `${cName} placed a ride request for ${data.vehicleType || "a vehicle"}.`,
                                 details: {
-                                    rideId: data.id,
-                                    clientName: data.rider?.name || data.guestName || "Client",
+                                    rideId: targetRideId,
+                                    clientName: cName,
                                     clientPhone: data.rider?.phone || data.guestPhone,
+                                    driverName: dName,
                                     origin: data.originAddress,
                                     destination: data.destAddress,
                                     fare: data.fare,
@@ -322,31 +344,36 @@ export default function AdminNotificationListener() {
             };
         } catch (e) { }
 
-        // 2. Fallback polling from /api/admin/notifications only if SSE fails or disconnects (every 30s)
-        let lastTimestamp = Date.now();
-        let sseActive = false;
+        // 2. Always poll /api/admin/notifications every 2.5s regardless of SSE state
+        // (Essential for Vercel serverless where SSE and POST requests run in separate instances)
+        let lastTimestamp = Date.now() - 10_000;
 
-        if (eventSource) {
-            eventSource.onopen = () => { sseActive = true; };
-            eventSource.onerror = () => { sseActive = false; };
-        }
-
-        const pollInterval = setInterval(async () => {
-            if (sseActive) return; // Skip polling when SSE stream is healthy
+        const pollNotifications = async () => {
             try {
                 const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-                const res = await fetch(`/api/admin/notifications?since=${lastTimestamp}`, {
-                    headers: token ? { Authorization: `Bearer ${token}` } : {}
+                const res = await fetch(`/api/admin/notifications?since=${lastTimestamp}&_t=${Date.now()}`, {
+                    cache: "no-store",
+                    headers: {
+                        "Cache-Control": "no-cache",
+                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
                 });
                 if (res.ok) {
                     const result = await res.json();
-                    if (result.timestamp) lastTimestamp = result.timestamp;
+                    if (result.timestamp) {
+                        // Small 1500ms overlap protects against in-flight timestamps; processedIdsRef deduplicates cleanly
+                        lastTimestamp = Math.max(lastTimestamp, Number(result.timestamp) - 1500);
+                    }
                     if (Array.isArray(result.events)) {
                         result.events.forEach((ev: any) => {
                             const d = ev.details || {};
                             const notifKey = ev.action === "EMERGENCY_SOS_PANIC" && d.rideId
                                 ? `sos-${d.rideId}`
-                                : `log-${ev.id}`;
+                                : ev.action === "RIDE_REQUESTED" && d.rideId
+                                    ? `req-${d.rideId}`
+                                    : ev.action === "RIDE_ACCEPTED" && d.rideId
+                                        ? `acc-${d.rideId}-${d.driverId || ""}`
+                                        : `log-${ev.id}`;
                             if (!processedIdsRef.current.has(notifKey) && !isAlarmDismissed(notifKey)) {
                                 processedIdsRef.current.add(notifKey);
 
@@ -396,13 +423,18 @@ export default function AdminNotificationListener() {
                                     pushNotification({
                                         id: notifKey,
                                         type: "REQUEST",
-                                        title: "🚨 New Ride Request",
-                                        message: `${d.clientName || "Client"} requested a ride from ${d.originAddress || "Pickup"} to ${d.destAddress || "Destination"}.`,
+                                        title: d.driverName ? `🚨 Ride Request Placed for ${d.driverName}` : "🚨 New Ride Request Placed",
+                                        message: d.driverName
+                                            ? `${d.clientName || "Client"} placed a ride request to driver ${d.driverName} from ${d.originAddress || "Pickup"} to ${d.destAddress || "Destination"}.`
+                                            : `${d.clientName || "Client"} placed a ride request from ${d.originAddress || "Pickup"} to ${d.destAddress || "Destination"}.`,
                                         details: {
                                             rideId: d.rideId,
                                             clientName: d.clientName,
+                                            clientPhone: d.guestPhone,
+                                            driverName: d.driverName,
                                             origin: d.originAddress,
                                             destination: d.destAddress,
+                                            fare: d.fare,
                                             vehicleType: d.vehicleType
                                         },
                                         timestamp: new Date(ev.createdAt),
@@ -430,11 +462,21 @@ export default function AdminNotificationListener() {
                     }
                 }
             } catch (e) { }
-        }, 30000);
+        };
+
+        pollNotifications();
+        const pollInterval = setInterval(pollNotifications, 2500);
+
+        let dispatchChannel: BroadcastChannel | null = null;
+        try {
+            dispatchChannel = new BroadcastChannel("africab_dispatch");
+            dispatchChannel.onmessage = () => pollNotifications();
+        } catch {}
 
         return () => {
             if (eventSource) eventSource.close();
             clearInterval(pollInterval);
+            dispatchChannel?.close();
         };
     }, []);
 
@@ -446,16 +488,32 @@ export default function AdminNotificationListener() {
 
     return (
         <>
-            {/* Header Notification Bell Action */}
-            <div className="relative inline-block text-left">
+            {/* Header Sound/Popup Unlock & Notification Bell Action */}
+            <div className="flex items-center gap-2">
                 <button
-                    onClick={() => {
-                        setIsOpen(!isOpen);
-                        if (!isOpen) markAllRead();
-                    }}
-                    className="relative p-2.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 transition-all shadow-sm flex items-center justify-center group"
-                    title="Platform Dispatch & Ride Alerts"
+                    type="button"
+                    onClick={handleEnableAlertsAndTest}
+                    className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-2xl text-[10px] font-black uppercase tracking-wider border transition-all shadow-sm cursor-pointer ${
+                        audioUnlocked && notifPermission === "granted"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                            : "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 animate-pulse"
+                    }`}
+                    title="Enable and test popup notifications and alert sound on this device"
                 >
+                    {soundEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                    <span className="hidden sm:inline">{audioUnlocked && notifPermission === "granted" ? "Alerts Active" : "Enable Sound & Popups"}</span>
+                    <span className="sm:hidden">{audioUnlocked && notifPermission === "granted" ? "Alerts On" : "Enable Alerts"}</span>
+                </button>
+                <div className="relative inline-block text-left">
+                    <button
+                        onClick={() => {
+                            unlockAlertAudio();
+                            setIsOpen(!isOpen);
+                            if (!isOpen) markAllRead();
+                        }}
+                        className="relative p-2.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 transition-all shadow-sm flex items-center justify-center group"
+                        title="Platform Dispatch & Ride Alerts"
+                    >
                     <Bell size={18} className={unreadCount > 0 ? "text-red-600 animate-bounce" : "text-slate-600"} />
                     {unreadCount > 0 && (
                         <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-600 text-white rounded-full text-[10px] font-black flex items-center justify-center shadow-md animate-pulse">
@@ -532,8 +590,14 @@ export default function AdminNotificationListener() {
                             )}
                         </div>
 
-                        <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
-                            <span className="text-[10px] font-bold text-slate-400">{notifications.length} alerts logged</span>
+                        <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+                            <button
+                                type="button"
+                                onClick={handleEnableAlertsAndTest}
+                                className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg bg-emerald-100 text-emerald-800 hover:bg-emerald-200 transition-colors cursor-pointer"
+                            >
+                                Test Sound &amp; Popup
+                            </button>
                             <Link
                                 href="/admin/dispatch"
                                 onClick={() => setIsOpen(false)}
@@ -544,6 +608,7 @@ export default function AdminNotificationListener() {
                         </div>
                     </div>
                 )}
+                </div>
             </div>
 
             {/* CRITICAL SOS EMERGENCY MODAL / OVERLAY */}
@@ -752,46 +817,83 @@ export default function AdminNotificationListener() {
                 </div>
             )}
 
-            {/* Floating Live Pop-Up Toast Alert */}
+            {/* Floating Live Pop-Up Alert for Ride Requests & Driver Updates */}
             {activeToast && !emergencySos && (
-                <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 sm:max-w-md sm:w-full animate-in slide-in-from-bottom-5 fade-in duration-300 pointer-events-auto">
-                    <div className={`p-5 rounded-3xl shadow-2xl border backdrop-blur-xl ${activeToast.type === "REQUEST"
-                        ? "bg-slate-900/95 text-white border-red-500/40 shadow-red-950/40"
+                <div className="fixed top-4 sm:top-6 left-4 right-4 sm:left-auto sm:right-6 z-[380] sm:max-w-md sm:w-full animate-in slide-in-from-top-4 fade-in duration-300 pointer-events-auto">
+                    <div className={`p-5 rounded-3xl shadow-2xl border-2 backdrop-blur-xl ${activeToast.type === "REQUEST"
+                        ? "bg-slate-950/95 text-white border-amber-400 shadow-amber-950/50"
                         : "bg-slate-900/95 text-white border-emerald-500/40 shadow-emerald-950/40"
                         }`}>
                         <div className="flex items-start justify-between gap-3 mb-2">
-                            <div className="flex items-center gap-2">
-                                <span className={`w-2.5 h-2.5 rounded-full ${activeToast.type === "REQUEST" ? "bg-red-500 animate-ping" : "bg-emerald-400"}`} />
-                                <h4 className="text-sm font-black tracking-tight">{activeToast.title}</h4>
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <span className={`w-3 h-3 rounded-full shrink-0 ${activeToast.type === "REQUEST" ? "bg-amber-400 animate-ping" : "bg-emerald-400"}`} />
+                                <h4 className="text-sm font-black tracking-tight truncate">{activeToast.title}</h4>
                             </div>
                             <button
-                                onClick={() => setActiveToast(null)}
-                                className="text-slate-400 hover:text-white p-1"
+                                onClick={() => {
+                                    stopAdminRing();
+                                    setActiveToast(null);
+                                }}
+                                className="text-slate-400 hover:text-white p-1 shrink-0"
+                                title="Dismiss alert"
                             >
                                 <X size={16} />
                             </button>
                         </div>
 
-                        <p className="text-xs font-semibold text-slate-300 mb-3">{activeToast.message}</p>
+                        <p className="text-xs font-semibold text-slate-200 mb-3">{activeToast.message}</p>
+
+                        {(activeToast.details?.driverName || activeToast.details?.clientPhone || activeToast.details?.fare) && (
+                            <div className="flex flex-wrap gap-1.5 mb-3">
+                                {activeToast.details.driverName && (
+                                    <span className="text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 flex items-center gap-1">
+                                        <Car size={11} /> Driver: {activeToast.details.driverName}
+                                    </span>
+                                )}
+                                {activeToast.details.fare && (
+                                    <span className="text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                                        ${Number(activeToast.details.fare).toFixed(2)}
+                                    </span>
+                                )}
+                                {activeToast.details.clientPhone && (
+                                    <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-white/10 text-slate-200">
+                                        {activeToast.details.clientPhone}
+                                    </span>
+                                )}
+                            </div>
+                        )}
 
                         {activeToast.details?.origin && (
                             <div className="bg-white/10 rounded-2xl p-3 text-xs space-y-1.5 mb-3 font-medium">
                                 <div className="flex items-center gap-2 text-slate-200">
-                                    <MapPin size={13} className="text-red-400 shrink-0" />
+                                    <MapPin size={13} className="text-emerald-400 shrink-0" />
                                     <span className="truncate">{activeToast.details.origin}</span>
                                 </div>
                                 <div className="flex items-center gap-2 text-slate-200">
-                                    <Navigation size={13} className="text-yellow-400 shrink-0" />
+                                    <Navigation size={13} className="text-amber-400 shrink-0" />
                                     <span className="truncate">{activeToast.details.destination}</span>
                                 </div>
                             </div>
                         )}
 
-                        <div className="flex items-center justify-end gap-2 pt-1">
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    stopAdminRing();
+                                    setActiveToast(null);
+                                }}
+                                className="px-3 py-2 bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-bold rounded-xl transition-all"
+                            >
+                                Dismiss &amp; Mute
+                            </button>
                             <Link
                                 href="/admin/dispatch"
-                                onClick={() => setActiveToast(null)}
-                                className="px-4 py-2 bg-yellow-400 hover:bg-yellow-300 text-black text-xs font-black rounded-xl transition-all shadow-md active:scale-95"
+                                onClick={() => {
+                                    stopAdminRing();
+                                    setActiveToast(null);
+                                }}
+                                className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-black text-xs font-black rounded-xl transition-all shadow-md active:scale-95"
                             >
                                 View Dispatch Terminal
                             </Link>

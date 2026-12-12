@@ -76,3 +76,42 @@ self.addEventListener("message", (event) => {
     self.skipWaiting();
   }
 });
+
+/* ── Notification click: focus matching tab or open destination URL ──────── */
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || "/driver";
+  const rideId = event.notification?.data?.rideId || null;
+
+  event.waitUntil(
+    (async () => {
+      const allClients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+
+      const matchingClient =
+        allClients.find((c) => {
+          try {
+            return new URL(c.url).pathname.startsWith(targetUrl);
+          } catch {
+            return false;
+          }
+        }) || allClients[0];
+
+      if (matchingClient && "focus" in matchingClient) {
+        await matchingClient.focus();
+        matchingClient.postMessage({
+          type: "NOTIFICATION_CLICKED",
+          url: targetUrl,
+          rideId,
+        });
+        return;
+      }
+
+      if (self.clients.openWindow) {
+        await self.clients.openWindow(targetUrl);
+      }
+    })()
+  );
+});

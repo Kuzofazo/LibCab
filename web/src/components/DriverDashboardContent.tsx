@@ -45,6 +45,20 @@ import { formatDual } from "@/utils/currency";
 import type { MapMarker } from "@/components/MapComponent";
 import { GpsFilter } from "@/lib/gpsFilter";
 import { buildSegmentedRoutes } from "@/lib/routing";
+import {
+    initAudioAutoUnlock,
+    isAlertAudioUnlocked,
+    playAlertSound,
+    startAlertRingLoop,
+    stopAlertRingLoop,
+    subscribeAlertAudioState,
+    unlockAlertAudio,
+} from "@/lib/alertSound";
+import {
+    getDeviceNotificationPermission,
+    requestDeviceNotificationPermission,
+    showDeviceNotification,
+} from "@/lib/deviceNotifications";
 
 const MOTIVATIONAL_MESSAGES = [
     "Every Ride Counts. Every Customer Matters.",
@@ -169,8 +183,9 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
     }, []);
 
     const [pushPermission, setPushPermission] = useState<string>("default");
+    const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
     const [testingPush, setTestingPush] = useState(false);
-    const audioContextRef = useRef<AudioContext | null>(null);
+    const ringLoopRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
     const incomingOfferRef = useRef<any>(null);
     incomingOfferRef.current = incomingOffer;
@@ -329,82 +344,23 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         }
     };
 
-    // Web Audio Synthesizer: 2-tone harmonic chime (880Hz -> 1174Hz)
+    const stopDriverRing = useCallback(() => {
+        if (ringLoopRef.current) {
+            stopAlertRingLoop(ringLoopRef.current);
+            ringLoopRef.current = null;
+        }
+    }, []);
+
+    // Synthesized loud dispatch ringtone & chime (works on desktop & mobile once unlocked)
     const playChimeSound = useCallback(() => {
-        try {
-            if (typeof window === "undefined") return;
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = audioContextRef.current || new AudioCtx();
-            audioContextRef.current = ctx;
-            if (ctx.state === "suspended") {
-                ctx.resume();
-            }
-
-            const now = ctx.currentTime;
-            const osc1 = ctx.createOscillator();
-            const gain1 = ctx.createGain();
-            osc1.type = "sine";
-            osc1.frequency.setValueAtTime(880, now);
-            gain1.gain.setValueAtTime(0.4, now);
-            gain1.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
-            osc1.connect(gain1);
-            gain1.connect(ctx.destination);
-            osc1.start(now);
-            osc1.stop(now + 0.35);
-
-            const osc2 = ctx.createOscillator();
-            const gain2 = ctx.createGain();
-            osc2.type = "sine";
-            osc2.frequency.setValueAtTime(1174.66, now + 0.16);
-            gain2.gain.setValueAtTime(0.4, now + 0.16);
-            gain2.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
-            osc2.connect(gain2);
-            gain2.connect(ctx.destination);
-            osc2.start(now + 0.16);
-            osc2.stop(now + 0.6);
-
-            if (typeof navigator !== "undefined" && navigator.vibrate) {
-                navigator.vibrate([400, 200, 400]);
-            }
-        } catch (e) {
-            console.warn("Chime playback notice:", e);
-        }
+        playAlertSound("DRIVER_REQUEST");
     }, []);
 
-    // Web Audio Synthesizer: 3-tone descending cancellation alert (550Hz -> 380Hz -> 240Hz)
+    // Synthesized 3-tone descending cancellation alert
     const playCancelSound = useCallback(() => {
-        try {
-            if (typeof window === "undefined") return;
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = audioContextRef.current || new AudioCtx();
-            audioContextRef.current = ctx;
-            if (ctx.state === "suspended") {
-                ctx.resume();
-            }
-
-            const now = ctx.currentTime;
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = "sawtooth";
-            osc.frequency.setValueAtTime(550, now);
-            osc.frequency.setValueAtTime(380, now + 0.15);
-            osc.frequency.setValueAtTime(240, now + 0.30);
-            gain.gain.setValueAtTime(0.35, now);
-            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.55);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(now);
-            osc.stop(now + 0.55);
-
-            if (typeof navigator !== "undefined" && navigator.vibrate) {
-                navigator.vibrate([200, 100, 200, 100, 300]);
-            }
-        } catch (e) {
-            console.warn("Cancel sound notice:", e);
-        }
-    }, []);
+        stopDriverRing();
+        playAlertSound("CANCELLED");
+    }, [stopDriverRing]);
 
     const triggerCustomerCancelledModal = useCallback((alertPayload: {
         rideId: string;
@@ -533,11 +489,12 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         }
     };
 
-    // Check notification permission & restore any pending customer-cancellation remark on mount
+    // Check notification permission, bind Web Audio unlock & restore pending cancel remark on mount
     useEffect(() => {
-        if (typeof Notification !== "undefined") {
-            setPushPermission(Notification.permission);
-        }
+        setPushPermission(getDeviceNotificationPermission());
+        setAudioUnlocked(isAlertAudioUnlocked());
+        const unbindUnlock = initAudioAutoUnlock();
+        const unsubState = subscribeAlertAudioState((ok) => setAudioUnlocked(ok));
         try {
             const pendingRemark = localStorage.getItem("africab_pending_cancel_remark");
             if (pendingRemark) {
@@ -547,7 +504,12 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                 }
             }
         } catch {}
-    }, []);
+        return () => {
+            unbindUnlock();
+            unsubState();
+            stopDriverRing();
+        };
+    }, [stopDriverRing]);
 
     // Keep user state in sync with prop updates
     useEffect(() => {
@@ -641,18 +603,34 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
 
     const triggerOfferCountdown = useCallback((offer: ReturnType<typeof buildIncomingOffer>) => {
         setIncomingOffer(offer);
+
+        // Start continuous ring + vibrate until accepted, declined, cancelled, or expired
+        stopDriverRing();
+        ringLoopRef.current = startAlertRingLoop("DRIVER_REQUEST", 2800);
+
+        // Trigger cross-device ServiceWorker/OS notification popup (works on phone & desktop)
+        showDeviceNotification({
+            title: "🚖 New AfriCab Ride Request!",
+            body: `Passenger: ${offer.customerName} • Pickup: ${offer.originAddress} • Fare: $${Number(offer.fare || 5).toFixed(2)}`,
+            tag: `africab-ride-${offer.rideId}`,
+            url: "/driver",
+            rideId: offer.rideId,
+            requireInteraction: true,
+        });
+
         if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
         let secondsLeft = offer.countdown;
         countdownTimerRef.current = setInterval(() => {
             secondsLeft -= 1;
             if (secondsLeft <= 0) {
                 clearInterval(countdownTimerRef.current!);
+                stopDriverRing();
                 setIncomingOffer(null);
             } else {
                 setIncomingOffer((prev) => prev ? { ...prev, countdown: secondsLeft } : null);
             }
         }, 1000);
-    }, []);
+    }, [stopDriverRing]);
 
     // ── Check /api/rides/pending-offers reliably on demand & every 2.5s ──
     const checkPendingOffers = useCallback(async () => {
@@ -670,21 +648,14 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
             if (!res.ok) return;
             const { offer, ride } = await res.json();
             if (offer && ride && !incomingOfferRef.current && (!activeRideRef.current || activeRideRef.current.status === "ASSIGNED" || activeRideRef.current.status === "PENDING")) {
-                playChimeSound();
                 const remaining = Math.max(10, Math.floor((new Date(offer.expiresAt).getTime() - Date.now()) / 1000));
                 const builtOffer = buildIncomingOffer({ ride, countdownSeconds: remaining }, 45);
-                if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-                    new Notification("🚖 New AfriCab Ride Request!", {
-                        body: `Passenger: ${builtOffer.customerName} • Pickup: ${builtOffer.originAddress}`,
-                        icon: "/favicon.ico",
-                    });
-                }
                 triggerOfferCountdown(builtOffer);
             }
         } catch {
             // Transient network hiccup — next poll recovers
         }
-    }, [user, buildIncomingOffer, playChimeSound, triggerOfferCountdown]);
+    }, [user, buildIncomingOffer, triggerOfferCountdown]);
 
     // ── Monitor app deployment version & Service Worker updates so driver can click Update ──
     useEffect(() => {
@@ -846,30 +817,8 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         payload.data?.ride?.driver?.userId === user.id;
 
                     if (isTargetDriver && (!activeRideRef.current || activeRideRef.current.status === "ASSIGNED" || activeRideRef.current.status === "PENDING")) {
-                        playChimeSound();
-
                         const offer = buildIncomingOffer(payload.data || payload, 45);
-
-                        if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-                            new Notification("🚖 New AfriCab Ride Request!", {
-                                body: `Passenger: ${offer.customerName} • Pickup: ${offer.originAddress} • Fare: $${Number(offer.fare || 5).toFixed(2)}`,
-                                icon: "/favicon.ico",
-                            });
-                        }
-
-                        setIncomingOffer(offer);
-
-                        if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-                        let secondsLeft = offer.countdown;
-                        countdownTimerRef.current = setInterval(() => {
-                            secondsLeft -= 1;
-                            if (secondsLeft <= 0) {
-                                clearInterval(countdownTimerRef.current!);
-                                setIncomingOffer(null);
-                            } else {
-                                setIncomingOffer((prev) => prev ? { ...prev, countdown: secondsLeft } : null);
-                            }
-                        }, 1000);
+                        triggerOfferCountdown(offer);
                     }
                 } else if (payload.type === "RIDE_REQUESTED") {
                     const rideData = payload.data;
@@ -880,6 +829,13 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         });
                         if (!activeRideRef.current) {
                             playChimeSound();
+                            showDeviceNotification({
+                                title: "🚖 New Open Ride Request",
+                                body: `Pickup: ${rideData.originAddress || "Pickup"} • Dropoff: ${rideData.destAddress || "Destination"}`,
+                                tag: `africab-pool-${rideData.id}`,
+                                url: "/driver",
+                                rideId: rideData.id,
+                            });
                         }
                     }
                     if (user?.id) fetchRides(user.id);
@@ -897,29 +853,8 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         const assignedRide = payload.data;
                         setActiveRide(assignedRide);
                         activeRideRef.current = assignedRide;
-                        playChimeSound();
-
                         const offer = buildIncomingOffer(assignedRide, 60);
-                        setIncomingOffer(offer);
-
-                        if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-                            new Notification("🚖 AfriCab: New Assigned Ride Request!", {
-                                body: `Passenger: ${offer.customerName} • Pickup: ${offer.originAddress} • Fare: $${Number(offer.fare || 5).toFixed(2)}`,
-                                icon: "/favicon.ico",
-                            });
-                        }
-
-                        if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-                        let secondsLeft = 60;
-                        countdownTimerRef.current = setInterval(() => {
-                            secondsLeft -= 1;
-                            if (secondsLeft <= 0) {
-                                clearInterval(countdownTimerRef.current!);
-                                setIncomingOffer(null);
-                            } else {
-                                setIncomingOffer((prev) => prev ? { ...prev, countdown: secondsLeft } : null);
-                            }
-                        }, 1000);
+                        triggerOfferCountdown(offer);
                     }
                     if (user?.id) fetchRides(user.id);
                 } else if (payload.type === "RIDE_ACCEPTED") {
@@ -932,16 +867,18 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                     const acceptedRideId = payload.rideId || payload.data?.id;
 
                     if (isForMe && payload.data) {
+                        stopDriverRing();
                         setActiveRide(payload.data);
                         activeRideRef.current = payload.data;
                         setIncomingOffer(null);
                         if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
                         setAvailableRides(prev => prev.filter(r => r.id !== acceptedRideId));
-                        playChimeSound();
+                        playAlertSound("ACCEPTED");
                     } else {
                         // Accepted by another driver: remove from my available list
                         setAvailableRides(prev => prev.filter(r => r.id !== acceptedRideId));
                         if (incomingOfferRef.current?.rideId === acceptedRideId) {
+                            stopDriverRing();
                             setIncomingOffer(null);
                             if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
                         }
@@ -979,12 +916,13 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                             walletRefund: payload.data?.walletRefund,
                         });
 
-                        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-                            new Notification("❌ Trip Cancelled", {
-                                body: `Trip #${bookingRef} was cancelled by ${customerName}.`,
-                                icon: "/favicon.ico",
-                            });
-                        }
+                        showDeviceNotification({
+                            title: "❌ Trip Cancelled",
+                            body: `Trip #${bookingRef} was cancelled by ${customerName}.`,
+                            tag: `africab-cancel-${cancelledRideId}`,
+                            url: "/driver",
+                            requireInteraction: false,
+                        });
                     }
 
                     // 2. Always remove from available rides queue
@@ -992,6 +930,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
 
                     // 3. Clear from incoming offer if matching
                     if (incomingOfferRef.current?.rideId === cancelledRideId) {
+                        stopDriverRing();
                         setIncomingOffer(null);
                         if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
                     }
@@ -1002,6 +941,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                     const takenRideId = payload.rideId || payload.data?.id;
                     setAvailableRides(prev => prev.filter(r => r.id !== takenRideId));
                     if (incomingOfferRef.current?.rideId === takenRideId) {
+                        stopDriverRing();
                         setIncomingOffer(null);
                         if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
                     }
@@ -1156,18 +1096,20 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
 
                 const prevActive = activeRideRef.current;
 
-                // Play chime and trigger alert modal if a new assigned ride alert arrives
+                // Play ringtone + show popup modal & OS notification when a new assigned ride request arrives
                 if (myActiveRide && (!prevActive || prevActive.id !== myActiveRide.id) && (myActiveRide.status === "ASSIGNED" || myActiveRide.status === "PENDING")) {
-                    playChimeSound();
-                    if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-                        new Notification("🚖 New Assigned AfriCab Ride!", {
-                            body: `Passenger: ${myActiveRide.rider?.name || myActiveRide.guestName || "Passenger"} • Pickup: ${myActiveRide.originAddress}`,
-                            icon: "/favicon.ico",
-                        });
-                    }
                     if (!incomingOfferRef.current) {
                         const offer = buildIncomingOffer(myActiveRide, 45);
                         triggerOfferCountdown(offer);
+                    } else {
+                        playChimeSound();
+                        showDeviceNotification({
+                            title: "🚖 New Assigned AfriCab Ride!",
+                            body: `Passenger: ${myActiveRide.rider?.name || myActiveRide.guestName || "Passenger"} • Pickup: ${myActiveRide.originAddress}`,
+                            tag: `africab-ride-${myActiveRide.id}`,
+                            url: "/driver",
+                            rideId: myActiveRide.id,
+                        });
                     }
                 }
 
@@ -1214,15 +1156,17 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                     const newest = newPoolRequests[0];
                     if (hasLoadedInitialRidesRef.current || requests.length > 0) {
                         if (!myActiveRide) {
-                            playChimeSound();
-                            if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-                                new Notification("🚖 New Ride Request Near You!", {
-                                    body: `Pickup: ${newest.originAddress} • Dropoff: ${newest.destAddress}`,
-                                    icon: "/favicon.ico",
-                                });
-                            }
                             if (!incomingOfferRef.current && !activeRideRef.current) {
                                 triggerOfferCountdown(buildIncomingOffer(newest, 45));
+                            } else {
+                                playChimeSound();
+                                showDeviceNotification({
+                                    title: "🚖 New Ride Request Near You!",
+                                    body: `Pickup: ${newest.originAddress} • Dropoff: ${newest.destAddress}`,
+                                    tag: `africab-pool-${newest.id}`,
+                                    url: "/driver",
+                                    rideId: newest.id,
+                                });
                             }
                         }
                     }
@@ -1278,6 +1222,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
     // Atomic Ride Acceptance via /api/rides/accept
     const handleAcceptRide = async (rideId: string) => {
         if (!user) return;
+        stopDriverRing();
         setAcceptingRideId(rideId);
         try {
             const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
@@ -1347,6 +1292,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
 
     // Decline Ride Offer
     const handleDeclineRide = async (rideId: string) => {
+        stopDriverRing();
         setIncomingOffer(null);
         if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
         try {
@@ -1362,26 +1308,23 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         } catch { }
     };
 
-    // Test Audio & Notification
+    // Test Audio & Notification (also unlocks sound & OS popup notifications on desktop/mobile)
     const handleTestNotification = async () => {
         setTestingPush(true);
+        await unlockAlertAudio();
+        setAudioUnlocked(isAlertAudioUnlocked());
         playChimeSound();
 
-        if (typeof Notification !== "undefined") {
-            if (Notification.permission === "granted") {
-                new Notification("🔔 AfriCab Driver Sound & Alert Test", {
-                    body: "Background push alerts and audible chimes are active and functioning correctly.",
-                    icon: "/favicon.ico",
-                });
-            } else if (Notification.permission !== "denied") {
-                const perm = await Notification.requestPermission();
-                setPushPermission(perm);
-                if (perm === "granted") {
-                    new Notification("🔔 AfriCab Notifications Enabled!", {
-                        body: "You will now receive incoming ride alerts even when your browser tab is minimized.",
-                    });
-                }
-            }
+        const perm = await requestDeviceNotificationPermission();
+        setPushPermission(perm);
+        if (perm === "granted") {
+            showDeviceNotification({
+                title: "🔔 AfriCab Driver Sound & Alert Test",
+                body: "Background push alerts and audible ringtones are active on your device.",
+                tag: "africab-driver-test",
+                url: "/driver",
+                requireInteraction: false,
+            });
         }
 
         setTimeout(() => setTestingPush(false), 800);
@@ -1660,6 +1603,8 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
             } catch { }
         }
         if (newStatus) {
+            unlockAlertAudio();
+            requestDeviceNotificationPermission().then((perm) => setPushPermission(perm));
             if (user?.id) {
                 fetchRides(user.id);
                 checkPendingOffers();
@@ -1917,6 +1862,27 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         <span className="shrink-0 px-4 py-1.5 bg-red-700 border border-red-800 text-white text-[10px] font-black uppercase tracking-widest rounded-full whitespace-nowrap">
                             Access Restricted
                         </span>
+                    </div>
+                </div>
+            )}
+
+            {/* ─── Device Ringtone & Popup Activation Banner (Mobile + PC Browsers) ─── */}
+            {(!audioUnlocked || pushPermission === "default") && approvalStatus === "APPROVED" && (
+                <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
+                    <div className="container mx-auto max-w-6xl flex flex-col sm:flex-row items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs text-amber-950 font-bold">
+                            <Volume2 size={15} className="text-amber-600 shrink-0 animate-pulse" />
+                            <span>
+                                Tap once to activate loud incoming ride ringtones &amp; popup notifications on this device.
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleTestNotification}
+                            className="shrink-0 px-3.5 py-1.5 bg-amber-400 hover:bg-amber-500 text-slate-950 font-black text-[11px] uppercase tracking-wider rounded-xl shadow-xs transition-all cursor-pointer active:scale-95"
+                        >
+                            Enable Sound &amp; Popups
+                        </button>
                     </div>
                 </div>
             )}
