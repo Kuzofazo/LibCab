@@ -516,6 +516,7 @@ export async function checkDriverEligibility(driverProfileId: string): Promise<W
 
 export interface WalletCreditOptions {
     driverProfileId: string;
+    rideId?: string;
     amount: number;
     category: "FUNDING" | "ADMIN_ADJUSTMENT" | "RIDE_REFUND";
     provider?: string;
@@ -525,7 +526,7 @@ export interface WalletCreditOptions {
 }
 
 export async function creditWallet(opts: WalletCreditOptions): Promise<TransactionRecord> {
-    const { driverProfileId, amount, category, provider, externalRef, idempotencyKey, note } = opts;
+    const { driverProfileId, rideId, amount, category, provider, externalRef, idempotencyKey, note } = opts;
 
     if (amount <= 0) throw new Error("Credit amount must be positive");
 
@@ -563,6 +564,7 @@ export async function creditWallet(opts: WalletCreditOptions): Promise<Transacti
                     data: {
                         id: `TXN-WAL-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
                         walletId: wallet.id,
+                        ...(rideId ? { rideId } : {}),
                         type: "CREDIT",
                         category,
                         amount,
@@ -778,25 +780,220 @@ export async function deductRideDeposit(opts: WalletDebitOptions): Promise<Walle
 // ─── Refund Ride Deposit ─────────────────────────────────────────────────────
 
 /**
- * Refunds a deducted ride deposit if the ride was cancelled or unstarted.
+ * Refunds a deducted ride deposit immediately in PostgreSQL (and JSON fallback)
+ * whenever a ride is cancelled by either the driver or the customer.
  */
 export async function refundRideDeposit(rideId: string, reason?: string): Promise<{
     refunded: boolean;
+    amount?: number;
+    balance?: number;
+    driverId?: string;
     transaction?: TransactionRecord;
     message?: string;
 }> {
-    const data = readStoredData();
+    const iKey = `refund-deposit-${rideId}`;
+    const refundNote = reason || `Automatic refund for cancelled ride ${rideId}`;
 
-    // Check if deposit was deducted for this ride
-    const debitTx = data.transactions.find(t => t.rideId === rideId && t.type === "DEBIT" && t.status === "SUCCESS");
-    if (!debitTx) {
-        return { refunded: false, message: "No deposit was deducted for this ride." };
+    // 1. PostgreSQL atomic refund first (guaranteed < 5s)
+    if (isDbOnline() && typeof (prisma as any)?.walletTransaction?.findFirst === "function") {
+        try {
+            await ensureDriverWalletSchema();
+
+            const existingRefund = await prisma.walletTransaction.findFirst({
+                where: {
+                    OR: [
+                        { idempotencyKey: iKey },
+                        { rideId, category: "RIDE_REFUND", status: "SUCCESS" },
+                    ],
+                },
+                include: { wallet: { select: { driverId: true, balance: true } } },
+            });
+
+            if (existingRefund) {
+                await prisma.ride.update({
+                    where: { id: rideId },
+                    data: {
+                        depositDeducted: false,
+                        depositAmount: null,
+                        walletRefundedAt: existingRefund.createdAt,
+                        walletRefundAmount: existingRefund.amount,
+                    },
+                }).catch(() => {});
+
+                markDbSuccess();
+                return {
+                    refunded: true,
+                    amount: existingRefund.amount,
+                    balance: existingRefund.wallet?.balance ?? existingRefund.balanceAfter,
+                    driverId: existingRefund.wallet?.driverId,
+                    transaction: {
+                        ...existingRefund,
+                        type: existingRefund.type as any,
+                        category: existingRefund.category as any,
+                        status: existingRefund.status as any,
+                        createdAt: existingRefund.createdAt.toISOString(),
+                    },
+                    message: "Deposit has already been refunded.",
+                };
+            }
+
+            const [debitTx, rideRecord] = await Promise.all([
+                prisma.walletTransaction.findFirst({
+                    where: { rideId, type: "DEBIT", status: "SUCCESS" },
+                    include: { wallet: true },
+                    orderBy: { createdAt: "desc" },
+                }),
+                prisma.ride.findUnique({
+                    where: { id: rideId },
+                    select: { id: true, driverId: true, depositDeducted: true, depositAmount: true },
+                }).catch(() => null),
+            ]);
+
+            const refundAmount = Number(
+                debitTx?.amount ?? (rideRecord?.depositDeducted ? rideRecord?.depositAmount : 0) ?? 0
+            );
+            const targetWalletId = debitTx?.walletId ?? null;
+            const targetDriverId = debitTx?.wallet?.driverId ?? rideRecord?.driverId ?? null;
+
+            if (refundAmount > 0 && (targetWalletId || targetDriverId)) {
+                const now = new Date();
+                const txResult = await prisma.$transaction(async (prismaTx) => {
+                    const racedRefund = await prismaTx.walletTransaction.findFirst({
+                        where: { idempotencyKey: iKey },
+                        include: { wallet: { select: { driverId: true, balance: true } } },
+                    });
+                    if (racedRefund) {
+                        return {
+                            alreadyExisted: true,
+                            tx: racedRefund,
+                            driverId: racedRefund.wallet?.driverId ?? targetDriverId ?? undefined,
+                            balanceAfter: racedRefund.wallet?.balance ?? racedRefund.balanceAfter,
+                        };
+                    }
+
+                    let fresh = targetWalletId
+                        ? await prismaTx.driverWallet.findUnique({ where: { id: targetWalletId } })
+                        : null;
+                    if (!fresh && targetDriverId) {
+                        fresh = await prismaTx.driverWallet.findUnique({ where: { driverId: targetDriverId } });
+                    }
+                    if (!fresh) return null;
+
+                    const balanceBefore = fresh.balance;
+                    const balanceAfter = balanceBefore + refundAmount;
+
+                    await prismaTx.driverWallet.update({
+                        where: { id: fresh.id },
+                        data: {
+                            balance: balanceAfter,
+                            totalDeducted: Math.max(0, fresh.totalDeducted - refundAmount),
+                            updatedAt: now,
+                        },
+                    });
+
+                    const createdTx = await prismaTx.walletTransaction.create({
+                        data: {
+                            id: `TXN-WAL-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+                            walletId: fresh.id,
+                            rideId,
+                            type: "CREDIT",
+                            category: "RIDE_REFUND",
+                            amount: refundAmount,
+                            balanceBefore,
+                            balanceAfter,
+                            currency: fresh.currency,
+                            provider: "SYSTEM",
+                            externalRef: `REFUND-${rideId}`,
+                            idempotencyKey: iKey,
+                            status: "SUCCESS",
+                            note: refundNote,
+                        },
+                    });
+
+                    await prismaTx.ride.update({
+                        where: { id: rideId },
+                        data: {
+                            depositDeducted: false,
+                            depositAmount: null,
+                            walletRefundedAt: now,
+                            walletRefundAmount: refundAmount,
+                        },
+                    }).catch(() => {});
+
+                    return {
+                        alreadyExisted: false,
+                        tx: createdTx,
+                        driverId: fresh.driverId,
+                        balanceAfter,
+                    };
+                });
+
+                if (txResult) {
+                    markDbSuccess();
+                    if (!txResult.alreadyExisted && txResult.driverId) {
+                        try {
+                            const { rideStreamManager } = await import("@/lib/sse");
+                            rideStreamManager.publish({
+                                type: "WALLET_UPDATED",
+                                driverId: txResult.driverId,
+                                rideId,
+                                data: {
+                                    driverId: txResult.driverId,
+                                    rideId,
+                                    balance: txResult.balanceAfter,
+                                    refundedAmount: refundAmount,
+                                    category: "RIDE_REFUND",
+                                    reason: refundNote,
+                                },
+                                timestamp: new Date().toISOString(),
+                            });
+                        } catch {}
+                    }
+
+                    return {
+                        refunded: true,
+                        amount: txResult.tx.amount,
+                        balance: txResult.balanceAfter,
+                        driverId: txResult.driverId,
+                        transaction: {
+                            ...txResult.tx,
+                            type: txResult.tx.type as any,
+                            category: txResult.tx.category as any,
+                            status: txResult.tx.status as any,
+                            createdAt: txResult.tx.createdAt.toISOString(),
+                        },
+                        message: txResult.alreadyExisted
+                            ? "Deposit has already been refunded."
+                            : `Refunded ${refundAmount.toFixed(2)} LRD to driver's wallet.`,
+                    };
+                }
+            } else {
+                markDbSuccess();
+                return { refunded: false, amount: 0, message: "No deposit was deducted for this ride." };
+            }
+        } catch (err) {
+            console.warn("DB refundRideDeposit fallback to local store:", err);
+            markDbFailed();
+        }
     }
 
-    // Check if already refunded
-    const existingRefund = data.transactions.find(t => t.rideId === rideId && t.category === "RIDE_REFUND");
+    // 2. Local JSON fallback
+    const data = readStoredData();
+
+    const debitTx = data.transactions.find(t => t.rideId === rideId && t.type === "DEBIT" && t.status === "SUCCESS");
+    if (!debitTx) {
+        return { refunded: false, amount: 0, message: "No deposit was deducted for this ride." };
+    }
+
+    const existingRefund = data.transactions.find(t => (t.rideId === rideId && t.category === "RIDE_REFUND") || t.idempotencyKey === iKey);
     if (existingRefund) {
-        return { refunded: true, transaction: existingRefund, message: "Deposit has already been refunded." };
+        return {
+            refunded: true,
+            amount: existingRefund.amount,
+            balance: existingRefund.balanceAfter,
+            transaction: existingRefund,
+            message: "Deposit has already been refunded.",
+        };
     }
 
     const wallet = data.wallets.find(w => w.id === debitTx.walletId);
@@ -804,25 +1001,23 @@ export async function refundRideDeposit(rideId: string, reason?: string): Promis
 
     const refundTx = await creditWallet({
         driverProfileId: wallet.driverId,
+        rideId,
         amount: debitTx.amount,
         category: "RIDE_REFUND",
         provider: "SYSTEM",
         externalRef: `REFUND-${rideId}`,
-        idempotencyKey: `refund-deposit-${rideId}`,
-        note: reason || `Refund for cancelled ride ${rideId}`,
+        idempotencyKey: iKey,
+        note: refundNote,
     });
 
-    // Reset ride deposit flag in DB if reachable
-    if (isDbOnline()) {
-        try {
-            await prisma.ride.update({
-                where: { id: rideId },
-                data: { depositDeducted: false },
-            }).catch(() => {});
-        } catch {}
-    }
-
-    return { refunded: true, transaction: refundTx, message: `Refunded ${debitTx.amount} LRD to driver's wallet.` };
+    return {
+        refunded: true,
+        amount: debitTx.amount,
+        balance: refundTx.balanceAfter,
+        driverId: wallet.driverId,
+        transaction: refundTx,
+        message: `Refunded ${debitTx.amount} LRD to driver's wallet.`,
+    };
 }
 
 // ─── Admin Adjustment ────────────────────────────────────────────────────────

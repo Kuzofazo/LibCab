@@ -201,6 +201,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
     const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
     const [cancelReason, setCancelReason] = useState("Passenger no-show / uncontactable");
     const [cancelCustomReason, setCancelCustomReason] = useState("");
+    const [driverCancelRemark, setDriverCancelRemark] = useState("");
     const [cancelReturnToPool, setCancelReturnToPool] = useState(true);
     const [isCancellingTrip, setIsCancellingTrip] = useState(false);
     const [cancelledRideAlert, setCancelledRideAlert] = useState<{
@@ -209,7 +210,12 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         clientName: string;
         reason: string;
         cancelledBy: string;
+        walletRefund?: { refunded: boolean; amount?: number; balance?: number; message?: string };
     } | null>(null);
+    const [customerCancelRemark, setCustomerCancelRemark] = useState("");
+    const [submittingCancelRemark, setSubmittingCancelRemark] = useState(false);
+    const [cancelRemarkError, setCancelRemarkError] = useState<string | null>(null);
+    const [cancelSuccessNotice, setCancelSuccessNotice] = useState<string | null>(null);
 
     const [acceptingRideId, setAcceptingRideId] = useState<string | null>(null);
     const [statusUpdating, setStatusUpdating] = useState(false);
@@ -394,10 +400,38 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         }
     }, []);
 
-    // Driver-Initiated Cancellation Handler
+    const triggerCustomerCancelledModal = useCallback((alertPayload: {
+        rideId: string;
+        reference: string;
+        clientName: string;
+        reason: string;
+        cancelledBy: string;
+        walletRefund?: { refunded: boolean; amount?: number; balance?: number; message?: string };
+    }) => {
+        setCancelledRideAlert(alertPayload);
+        setCustomerCancelRemark("");
+        setCancelRemarkError(null);
+        try {
+            localStorage.setItem("africab_pending_cancel_remark", JSON.stringify(alertPayload));
+        } catch {}
+        // Sync wallet immediately and re-verify within 5 seconds so any refunded deposit displays automatically
+        fetchWallet();
+        setTimeout(() => {
+            fetchWallet();
+        }, 4000);
+    }, []);
+
+    // Driver-Initiated Cancellation Handler (requires Admin remark & triggers instant wallet refund)
     const handleDriverCancelRide = async () => {
         const currentActive = activeRideRef.current || activeRide;
         if (!currentActive) return;
+
+        const cleanRemark = driverCancelRemark.trim();
+        if (cleanRemark.length < 3) {
+            setCancelRemarkError("Please write a brief remark (at least 3 characters) for the Admin before cancelling.");
+            return;
+        }
+        setCancelRemarkError(null);
         setIsCancellingTrip(true);
         try {
             const finalReason = cancelReason === "Other" && cancelCustomReason.trim()
@@ -413,18 +447,31 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                 },
                 body: JSON.stringify({
                     reason: finalReason,
+                    remark: cleanRemark,
                     returnToPool: cancelReturnToPool,
                     cancelledBy: "DRIVER"
                 })
             });
 
             if (res.ok) {
+                const resData = await res.json().catch(() => ({}));
                 playCancelSound();
                 setActiveRide(null);
                 activeRideRef.current = null;
                 setIsCancelModalOpen(false);
                 setCancelCustomReason("");
+                setDriverCancelRemark("");
+                fetchWallet();
+                setTimeout(() => { fetchWallet(); }, 4000);
                 if (user?.id) fetchRides(user.id);
+
+                const refundAmount = Number(resData?.walletRefund?.amount || 0);
+                setCancelSuccessNotice(
+                    resData?.walletRefund?.refunded && refundAmount > 0
+                        ? `Cancellation remark submitted to Admin & ${refundAmount.toFixed(2)} LRD refunded to your wallet.`
+                        : "Cancellation remark submitted to Admin."
+                );
+                setTimeout(() => setCancelSuccessNotice(null), 8000);
             } else {
                 const err = await res.json().catch(() => ({}));
                 alert(err.error || "Failed to cancel ride.");
@@ -436,11 +483,64 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         }
     };
 
-    // Check notification permission on mount
+    // Submit Driver Remark after a Customer-Initiated Cancellation
+    const handleSubmitCustomerCancelRemark = async () => {
+        if (!cancelledRideAlert || submittingCancelRemark) return;
+        const cleanRemark = customerCancelRemark.trim();
+        if (cleanRemark.length < 3) {
+            setCancelRemarkError("Please write a short remark for the Admin (at least 3 characters).");
+            return;
+        }
+        setSubmittingCancelRemark(true);
+        setCancelRemarkError(null);
+        try {
+            const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+            const res = await fetch(`/api/rides/${cancelledRideAlert.rideId}/remark`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { "Authorization": `Bearer ${token}` } : {})
+                },
+                body: JSON.stringify({ remark: cleanRemark }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setCancelRemarkError(data?.error || "Failed to submit remark. Please try again.");
+                return;
+            }
+            try { localStorage.removeItem("africab_pending_cancel_remark"); } catch {}
+            fetchWallet();
+            setTimeout(() => { fetchWallet(); }, 4000);
+            setCancelledRideAlert(null);
+            setCustomerCancelRemark("");
+            const refundAmount = Number(data?.walletRefund?.amount || cancelledRideAlert.walletRefund?.amount || 0);
+            setCancelSuccessNotice(
+                refundAmount > 0
+                    ? `Remark submitted to Admin · +${refundAmount.toFixed(2)} LRD wallet deposit refunded.`
+                    : "Your cancellation remark has been sent to Admin."
+            );
+            setTimeout(() => setCancelSuccessNotice(null), 8000);
+        } catch {
+            setCancelRemarkError("Network error while sending remark. Please try again.");
+        } finally {
+            setSubmittingCancelRemark(false);
+        }
+    };
+
+    // Check notification permission & restore any pending customer-cancellation remark on mount
     useEffect(() => {
         if (typeof Notification !== "undefined") {
             setPushPermission(Notification.permission);
         }
+        try {
+            const pendingRemark = localStorage.getItem("africab_pending_cancel_remark");
+            if (pendingRemark) {
+                const parsed = JSON.parse(pendingRemark);
+                if (parsed?.rideId) {
+                    setCancelledRideAlert(parsed);
+                }
+            }
+        } catch {}
     }, []);
 
     // Keep user state in sync with prop updates
@@ -864,12 +964,13 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         const customerName = payload.data?.rider?.name || payload.data?.guestName || currentActive?.rider?.name || currentActive?.guestName || "Customer";
                         const bookingRef = payload.data?.bookingReference || currentActive?.bookingReference || (cancelledRideId ? cancelledRideId.slice(-6).toUpperCase() : "");
 
-                        setCancelledRideAlert({
+                        triggerCustomerCancelledModal({
                             rideId: cancelledRideId,
                             reference: bookingRef,
                             clientName: customerName,
                             reason: payload.data?.reason || "Cancelled by customer/dispatch",
-                            cancelledBy: payload.data?.cancelledBy || "RIDER"
+                            cancelledBy: payload.data?.cancelledBy || "RIDER",
+                            walletRefund: payload.data?.walletRefund,
                         });
 
                         if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -915,12 +1016,13 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                             playCancelSound();
                             setActiveRide(null);
                             activeRideRef.current = null;
-                            setCancelledRideAlert({
+                            triggerCustomerCancelledModal({
                                 rideId: updateRideId,
                                 reference: rideData.bookingReference || updateRideId.slice(-6).toUpperCase(),
                                 clientName: rideData.rider?.name || rideData.guestName || "Customer",
                                 reason: rideData.reason || "Cancelled by customer/dispatch",
-                                cancelledBy: rideData.cancelledBy || "RIDER"
+                                cancelledBy: rideData.cancelledBy || "RIDER",
+                                walletRefund: rideData.walletRefund,
                             });
                         }
                         if (incomingOfferRef.current?.rideId === updateRideId) {
@@ -934,11 +1036,37 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                             setActiveRide(null);
                             activeRideRef.current = null;
                         } else {
+                            if (rideData?.cancelledAfterStart && !rideData?.driverCancellationRemark) {
+                                playCancelSound();
+                                triggerCustomerCancelledModal({
+                                    rideId: updateRideId,
+                                    reference: rideData.bookingReference || updateRideId.slice(-6).toUpperCase(),
+                                    clientName: rideData.rider?.name || rideData.guestName || "Customer",
+                                    reason: rideData.cancellationReason || "Cancelled mid-trip by customer",
+                                    cancelledBy: rideData.cancelledBy || "RIDER",
+                                    walletRefund: rideData.walletRefundAmount
+                                        ? { refunded: true, amount: rideData.walletRefundAmount }
+                                        : undefined,
+                                });
+                            }
                             setActiveRide(rideData);
                             activeRideRef.current = rideData;
                         }
                     }
                     if (user?.id) fetchRides(user.id);
+                } else if (payload.type === "PAYMENT_REQUESTED" && payload.data?.cancellationType === "AFTER_START") {
+                    const targetRideId = payload.rideId || payload.data?.rideId;
+                    if (activeRideRef.current && activeRideRef.current.id === targetRideId) {
+                        playCancelSound();
+                        triggerCustomerCancelledModal({
+                            rideId: targetRideId,
+                            reference: payload.data?.bookingReference || targetRideId.slice(-6).toUpperCase(),
+                            clientName: activeRideRef.current?.rider?.name || activeRideRef.current?.guestName || "Customer",
+                            reason: payload.data?.reason || "Cancelled mid-trip by customer",
+                            cancelledBy: "RIDER",
+                            walletRefund: payload.data?.walletRefund,
+                        });
+                    }
                 } else if (payload.type === "PAYMENT_CONFIRMED" || payload.type === "RIDE_COMPLETED") {
                     const targetRideId = payload.rideId || payload.data?.rideId || payload.data?.id;
                     if (activeRideRef.current && activeRideRef.current.id === targetRideId) {
@@ -1042,12 +1170,15 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                     const found = data.find(r => r.id === prevActive.id);
                     if (found && found.status === "CANCELLED") {
                         playCancelSound();
-                        setCancelledRideAlert({
+                        triggerCustomerCancelledModal({
                             rideId: found.id,
                             reference: found.bookingReference || found.id.slice(-6).toUpperCase(),
                             clientName: found.rider?.name || found.guestName || "Customer",
-                            reason: found.notes || "Trip cancelled by customer/dispatch",
-                            cancelledBy: "RIDER"
+                            reason: found.cancellationReason || found.notes || "Trip cancelled by customer/dispatch",
+                            cancelledBy: found.cancelledBy || "RIDER",
+                            walletRefund: found.walletRefundAmount
+                                ? { refunded: true, amount: found.walletRefundAmount }
+                                : undefined,
                         });
                     }
                 }
@@ -1282,7 +1413,18 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
             if (res.status === 400 || res.status === 409) {
                 const data = await res.json().catch(() => ({}));
                 if (data?.error?.toLowerCase().includes("cancel")) {
-                    alert(data.error || "This ride was cancelled by the customer.");
+                    const current = activeRideRef.current || activeRide;
+                    if (current?.id) {
+                        triggerCustomerCancelledModal({
+                            rideId: current.id,
+                            reference: current.bookingReference || current.id.slice(-6).toUpperCase(),
+                            clientName: current.rider?.name || current.guestName || "Customer",
+                            reason: data.error || "This ride was cancelled by the customer.",
+                            cancelledBy: "RIDER",
+                        });
+                    } else {
+                        alert(data.error || "This ride was cancelled by the customer.");
+                    }
                     setActiveRide(null);
                     activeRideRef.current = null;
                     if (user?.id) fetchRides(user.id);
@@ -2401,6 +2543,30 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                         </div>
                                     )}
 
+                                    {/* Mandatory Driver Remark for Admin */}
+                                    <div className="space-y-1.5">
+                                        <label className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center justify-between">
+                                            <span>Driver Remark for Admin</span>
+                                            <span className="text-[10px] font-black text-red-600">Required</span>
+                                        </label>
+                                        <textarea
+                                            rows={3}
+                                            placeholder="Write a clear remark for the Admin (e.g., waited 10 minutes at pickup, passenger unreachable, vehicle issue)..."
+                                            value={driverCancelRemark}
+                                            onChange={(e) => {
+                                                setDriverCancelRemark(e.target.value);
+                                                if (cancelRemarkError) setCancelRemarkError(null);
+                                            }}
+                                            className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 resize-none"
+                                        />
+                                        <p className="text-[11px] text-emerald-700 font-semibold">
+                                            Any wallet deposit deducted for this ride is automatically refunded within 5 seconds.
+                                        </p>
+                                        {cancelRemarkError && (
+                                            <p className="text-[11px] font-bold text-red-600">{cancelRemarkError}</p>
+                                        )}
+                                    </div>
+
                                     {/* Reassignment Option */}
                                     <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl space-y-2">
                                         <label className="flex items-start gap-3 cursor-pointer">
@@ -2423,19 +2589,22 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                     <div className="flex items-center gap-3 pt-2">
                                         <button
                                             type="button"
-                                            onClick={() => setIsCancelModalOpen(false)}
+                                            onClick={() => {
+                                                setIsCancelModalOpen(false);
+                                                setCancelRemarkError(null);
+                                            }}
                                             className="flex-1 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
                                         >
                                             Keep Ride
                                         </button>
                                         <button
                                             type="button"
-                                            disabled={isCancellingTrip}
+                                            disabled={isCancellingTrip || driverCancelRemark.trim().length < 3}
                                             onClick={handleDriverCancelRide}
                                             className="flex-[2] py-3.5 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors shadow-lg shadow-red-600/20 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                                         >
                                             {isCancellingTrip ? <Loader2 size={16} className="animate-spin" /> : <XCircle size={16} />}
-                                            {isCancellingTrip ? "Cancelling..." : "Confirm Cancellation"}
+                                            {isCancellingTrip ? "Cancelling..." : "Confirm & Send Remark"}
                                         </button>
                                     </div>
                                 </div>
@@ -2504,36 +2673,70 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         </div>
                     )}
 
-                    {/* Customer Cancellation Notification Alert */}
+                    {/* Customer Cancellation Notification Alert + Required Admin Remark */}
                     {cancelledRideAlert && (
                         <div className="fixed inset-0 z-[230] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
-                            <div className="bg-white rounded-3xl max-w-md w-full border-2 border-red-500 shadow-2xl overflow-hidden p-6 text-center space-y-4 animate-in fade-in zoom-in-95 duration-200">
-                                <div className="w-16 h-16 rounded-3xl bg-red-100 text-red-600 flex items-center justify-center mx-auto border-2 border-red-200">
-                                    <AlertTriangle size={32} />
-                                </div>
-                                <div className="space-y-1.5">
-                                    <span className="text-[10px] font-black uppercase text-red-600 tracking-wider">Ride Update Alert</span>
+                            <div className="bg-white rounded-3xl max-w-md w-full border-2 border-red-500 shadow-2xl overflow-hidden p-6 space-y-4 animate-in fade-in zoom-in-95 duration-200">
+                                <div className="text-center space-y-2">
+                                    <div className="w-16 h-16 rounded-3xl bg-red-100 text-red-600 flex items-center justify-center mx-auto border-2 border-red-200">
+                                        <AlertTriangle size={32} />
+                                    </div>
+                                    <span className="text-[10px] font-black uppercase text-red-600 tracking-wider block">Ride Update Alert</span>
                                     <h3 className="text-xl font-black text-slate-900">Ride Cancelled by Customer</h3>
                                     <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                                        Passenger <span className="font-bold text-slate-900">{cancelledRideAlert.clientName}</span> has cancelled trip <span className="font-bold text-slate-900">#{cancelledRideAlert.reference}</span>.
+                                        Passenger <span className="font-bold text-slate-900">{cancelledRideAlert.clientName}</span> cancelled trip <span className="font-bold text-slate-900">#{cancelledRideAlert.reference}</span>.
                                     </p>
                                     {cancelledRideAlert.reason && (
                                         <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 p-2.5 rounded-xl font-medium italic">
-                                            "{cancelledRideAlert.reason}"
+                                            &ldquo;{cancelledRideAlert.reason}&rdquo;
                                         </p>
                                     )}
                                 </div>
-                                <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 py-2 rounded-xl">
-                                    ✅ Your queue is clear. You are online and ready for new trips.
-                                </p>
+
+                                <div className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 rounded-xl text-center">
+                                    {cancelledRideAlert.walletRefund?.refunded && Number(cancelledRideAlert.walletRefund?.amount || 0) > 0
+                                        ? `Wallet Refunded: +${Number(cancelledRideAlert.walletRefund.amount).toFixed(2)} LRD returned to your wallet.`
+                                        : "Wallet Protection: Any deducted deposit is automatically refunded within 5 seconds."}
+                                </div>
+
+                                <div className="space-y-1.5 text-left">
+                                    <label className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center justify-between">
+                                        <span>Write Remark for Admin</span>
+                                        <span className="text-[10px] font-black text-red-600">Required</span>
+                                    </label>
+                                    <textarea
+                                        rows={3}
+                                        placeholder="Describe what happened before the customer cancelled (e.g., already arrived at pickup, customer changed plans)..."
+                                        value={customerCancelRemark}
+                                        onChange={(e) => {
+                                            setCustomerCancelRemark(e.target.value);
+                                            if (cancelRemarkError) setCancelRemarkError(null);
+                                        }}
+                                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 resize-none"
+                                    />
+                                    {cancelRemarkError && (
+                                        <p className="text-[11px] font-bold text-red-600">{cancelRemarkError}</p>
+                                    )}
+                                </div>
+
                                 <button
                                     type="button"
-                                    onClick={() => setCancelledRideAlert(null)}
-                                    className="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors shadow-md cursor-pointer"
+                                    disabled={submittingCancelRemark || customerCancelRemark.trim().length < 3}
+                                    onClick={handleSubmitCustomerCancelRemark}
+                                    className="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl font-black text-xs uppercase tracking-wider transition-colors shadow-md cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
                                 >
-                                    Acknowledge & Continue
+                                    {submittingCancelRemark ? <Loader2 size={15} className="animate-spin" /> : null}
+                                    {submittingCancelRemark ? "Submitting Remark..." : "Submit Remark to Admin & Continue"}
                                 </button>
                             </div>
+                        </div>
+                    )}
+
+                    {/* Cancellation & Wallet Refund Toast Banner */}
+                    {cancelSuccessNotice && (
+                        <div className="fixed bottom-5 right-5 z-[240] max-w-sm bg-emerald-900 text-white px-4 py-3.5 rounded-2xl shadow-2xl border border-emerald-500/40 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200">
+                            <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                            <p className="text-xs font-bold leading-snug">{cancelSuccessNotice}</p>
                         </div>
                     )}
 

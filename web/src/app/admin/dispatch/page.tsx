@@ -36,12 +36,18 @@ const Map = dynamic(() => import('@/components/MapComponent'), {
 
 interface Ride {
     id: string;
+    bookingReference?: string | null;
     driverId?: string;
     status: "PENDING" | "ASSIGNED" | "REQUESTED" | "ACCEPTED" | "EN_ROUTE" | "ARRIVED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | "AWAITING_CONFIRMATION";
     originAddress: string;
     destAddress: string;
     fare: number;
     createdAt: string;
+    cancelledBy?: string | null;
+    cancellationReason?: string | null;
+    driverCancellationRemark?: string | null;
+    walletRefundAmount?: number | null;
+    notes?: string | null;
     rider?: { name: string; email: string; phone?: string };
     guestName?: string;
     guestPhone?: string;
@@ -509,6 +515,7 @@ export default function DispatchPage() {
             if (filter === "REQUESTED") return PENDING_RIDE_STATUSES.has(r.status);
             if (filter === "ACTIVE") return ROUTE_RIDE_STATUSES.has(r.status) || r.status === "AWAITING_CONFIRMATION";
             if (filter === "COMPLETED") return r.status === "COMPLETED";
+            if (filter === "CANCELLED") return r.status === "CANCELLED" || Boolean(r.cancelledBy) || Boolean(r.driverCancellationRemark);
             return true;
         })
         .sort((a, b) => (b.sosAlert ? 1 : 0) - (a.sosAlert ? 1 : 0));
@@ -902,8 +909,8 @@ export default function DispatchPage() {
                             </span>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
-                            {(["ALL", "REQUESTED", "ACTIVE", "COMPLETED"] as const).map(tab => (
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-slate-200/70 p-1 rounded-xl">
+                            {(["ALL", "REQUESTED", "ACTIVE", "COMPLETED", "CANCELLED"] as const).map(tab => (
                                 <button
                                     key={tab}
                                     type="button"
@@ -969,6 +976,21 @@ export default function DispatchPage() {
                                                     {ride.driver.user.name}
                                                     {ride.driver.licensePlate ? ` • ${ride.driver.licensePlate}` : ""}
                                                 </span>
+                                            </div>
+                                        )}
+                                        {(ride.driverCancellationRemark || ride.walletRefundAmount) && (
+                                            <div className="mt-1.5 p-2 rounded-xl bg-indigo-50 border border-indigo-200/80 text-[11px] space-y-1">
+                                                {ride.driverCancellationRemark && (
+                                                    <p className="text-indigo-950 font-semibold leading-snug">
+                                                        <span className="font-black uppercase text-[9px] tracking-wider text-indigo-700 mr-1">Driver Remark:</span>
+                                                        {ride.driverCancellationRemark}
+                                                    </p>
+                                                )}
+                                                {Number(ride.walletRefundAmount || 0) > 0 && (
+                                                    <p className="text-emerald-700 font-black text-[10px]">
+                                                        Refunded +{Number(ride.walletRefundAmount).toFixed(0)} LRD to driver wallet
+                                                    </p>
+                                                )}
                                             </div>
                                         )}
                                     </div>

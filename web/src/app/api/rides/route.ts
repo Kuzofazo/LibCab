@@ -482,11 +482,34 @@ export async function PATCH(req: Request) {
         }
 
         const body = await req.json();
-        const { id, status, driverId, paymentStatus, paymentMethod, customerPaymentPhone, driverPaymentPhone, fare } = body;
+        const {
+            id,
+            status,
+            driverId,
+            paymentStatus,
+            paymentMethod,
+            customerPaymentPhone,
+            driverPaymentPhone,
+            fare,
+            reason,
+            cancellationReason: reqCancellationReason,
+            remark,
+            cancelledBy: reqCancelledBy,
+        } = body;
+
+        await ensureRideSchema();
 
         if (!id) {
             return NextResponse.json({ error: "Ride ID is required" }, { status: 400 });
         }
+
+        let walletRefundOnCancel: { refunded: boolean; amount?: number; balance?: number; message?: string } = { refunded: false, amount: 0 };
+        const cancelledByActor = reqCancelledBy || (user.role === "RIDER" ? "RIDER" : user.role === "DRIVER" ? "DRIVER" : "ADMIN");
+        const resolvedCancelReason =
+            (typeof reqCancellationReason === "string" && reqCancellationReason.trim()) ||
+            (typeof reason === "string" && reason.trim()) ||
+            (user.role === "RIDER" ? "Cancelled by customer" : "Cancelled");
+        const resolvedRemark = typeof remark === "string" && remark.trim() ? remark.trim() : undefined;
 
         const updateData: Record<string, unknown> = {
             status: status || undefined,
@@ -560,11 +583,25 @@ export async function PATCH(req: Request) {
             updateData.completedAt = new Date();
             updateData.paymentStatus = paymentStatus || "PAID";
         } else if (status === "CANCELLED") {
+            const now = new Date();
             try {
                 const { refundRideDeposit } = await import("@/lib/walletService");
-                await refundRideDeposit(id, "Refund for cancelled ride");
+                walletRefundOnCancel = await refundRideDeposit(id, `Refund for cancelled ride (${resolvedRemark || resolvedCancelReason})`);
             } catch (refundErr) {
                 console.error("Refund on ride cancellation error:", refundErr);
+            }
+            updateData.cancelledBy = cancelledByActor;
+            updateData.cancellationReason = resolvedCancelReason;
+            updateData.cancelledAt = now;
+            updateData.depositDeducted = false;
+            updateData.depositAmount = null;
+            if (resolvedRemark) {
+                updateData.driverCancellationRemark = resolvedRemark;
+                updateData.remarkSubmittedAt = now;
+            }
+            if (walletRefundOnCancel?.refunded) {
+                updateData.walletRefundAmount = walletRefundOnCancel.amount;
+                updateData.walletRefundedAt = now;
             }
         }
 
@@ -706,8 +743,8 @@ export async function PATCH(req: Request) {
 
         // Broadcast real-time SSE stream update
         let eventType: "RIDE_ACCEPTED" | "DRIVER_ARRIVED" | "RIDE_UPDATED" | "RIDE_CANCELLED" = "RIDE_UPDATED";
-        const cancelledBy = body.cancelledBy || (user.role === "RIDER" ? "RIDER" : user.role === "DRIVER" ? "DRIVER" : "ADMIN");
-        const cancellationReason = body.cancellationReason || body.reason || (user.role === "RIDER" ? "Cancelled by customer" : "Cancelled");
+        const cancelledBy = cancelledByActor;
+        const cancellationReason = resolvedCancelReason;
 
         if (status === "ACCEPTED" || (driverId && !updateData.status)) {
             eventType = "RIDE_ACCEPTED";
@@ -730,6 +767,8 @@ export async function PATCH(req: Request) {
                 ...(eventType === "RIDE_CANCELLED" ? {
                     cancelledBy,
                     reason: cancellationReason,
+                    driverCancellationRemark: resolvedRemark || updatedRide.driverCancellationRemark,
+                    walletRefund: walletRefundOnCancel,
                     message: `Ride #${updatedRide.bookingReference || id.slice(-6).toUpperCase()} was cancelled by ${cancelledBy.toLowerCase()}.`
                 } : {})
             },
@@ -755,6 +794,9 @@ export async function PATCH(req: Request) {
                 if (status === "ARRIVED") actionName = "DRIVER_ARRIVED";
                 if (status === "IN_PROGRESS") actionName = "RIDE_STARTED";
                 if (status === "COMPLETED") actionName = "RIDE_COMPLETED";
+                if (status === "CANCELLED") {
+                    actionName = cancelledBy === "DRIVER" ? "DRIVER_CANCELLED" : cancelledBy === "RIDER" ? "CUSTOMER_CANCELLED" : "ADMIN_CANCELLED";
+                }
 
                 const safeRiderName = updatedRide.rider?.name || updatedRide.guestName || 'Guest';
                 const safeDriverName = updatedRide.driver?.user?.name || 'Driver';
@@ -771,6 +813,12 @@ export async function PATCH(req: Request) {
                             clientName: safeRiderName,
                             originAddress: updatedRide.originAddress,
                             destAddress: updatedRide.destAddress,
+                            ...(status === "CANCELLED" ? {
+                                cancelledBy,
+                                reason: cancellationReason,
+                                remark: resolvedRemark || null,
+                                walletRefundedAmount: walletRefundOnCancel?.refunded ? walletRefundOnCancel.amount : 0,
+                            } : {}),
                         }),
                     }
                 });

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyJWT } from "@/lib/auth";
 import { memoryCache } from "@/lib/cache";
+import { ensureRideSchema } from "@/lib/rideSchema";
 
 const RECENT_RIDES_KEY = "admin_recent_rides";
 
@@ -11,6 +12,7 @@ export const revalidate = 0;
 // Lightweight endpoint: returns the 6 most recent rides for the dashboard
 export async function GET() {
     try {
+        await ensureRideSchema();
         const user = await verifyJWT();
         if (!user) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -20,12 +22,19 @@ export async function GET() {
             where: { isArchived: false },
             select: {
                 id: true,
+                bookingReference: true,
                 status: true,
                 fare: true,
                 guestName: true,
                 createdAt: true,
                 originAddress: true,
                 destAddress: true,
+                cancelledBy: true,
+                cancellationReason: true,
+                driverCancellationRemark: true,
+                walletRefundAmount: true,
+                walletRefundedAt: true,
+                notes: true,
                 rider: { select: { name: true, phone: true } },
                 driver: {
                     select: {

@@ -4,12 +4,14 @@ import { verifyJWT } from "@/lib/auth";
 import { memoryCache } from "@/lib/cache";
 import { rideStreamManager } from "@/lib/sse";
 import { DispatchEngine } from "@/services/dispatchEngine";
+import { ensureRideSchema } from "@/lib/rideSchema";
 
 export async function POST(
     req: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
     try {
+        await ensureRideSchema();
         const user = await verifyJWT(req);
         if (!user) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -21,7 +23,7 @@ export async function POST(
         }
 
         const body = await req.json().catch(() => ({}));
-        const { reason = "", returnToPool = false, cancelledBy: requestedCancelledBy } = body;
+        const { reason = "", remark = "", returnToPool = false, cancelledBy: requestedCancelledBy } = body;
 
         const ride = await prisma.ride.findUnique({
             where: { id },
@@ -71,20 +73,28 @@ export async function POST(
 
             const driverProfileId = driverProfile?.id;
             const driverName = driverProfile?.user?.name || "Driver";
+            const cleanRemark = (typeof remark === "string" && remark.trim()) ? remark.trim() : (typeof reason === "string" ? reason.trim() : "");
+            const finalReason = (typeof reason === "string" && reason.trim()) ? reason.trim() : (cleanRemark || "Driver released trip");
+            const now = new Date();
+
+            // Refund any deducted deposit immediately (< 5s) before updating Ride status/driverId
+            let walletRefund: { refunded: boolean; amount?: number; balance?: number; message?: string } = { refunded: false, amount: 0 };
+            if (ride.depositDeducted || ride.driverId) {
+                try {
+                    const { refundRideDeposit } = await import("@/lib/walletService");
+                    walletRefund = await refundRideDeposit(id, `Refund: Driver cancelled trip (${cleanRemark || finalReason})`);
+                } catch (refErr) {
+                    console.error("Failed to refund deposit on driver cancellation:", refErr);
+                }
+            }
+
+            const noteEntry = cleanRemark && cleanRemark !== finalReason
+                ? `[Driver ${driverName} (${returnToPool !== false ? "released trip" : "cancelled"}): ${finalReason} | Remark: ${cleanRemark}]`
+                : `[Driver ${driverName} (${returnToPool !== false ? "released trip" : "cancelled"}): ${finalReason}]`;
 
             // If returnToPool is true (or default for driver cancel):
             // Reset the trip back to REQUESTED with driverId: null so another driver can take it!
             if (returnToPool !== false) {
-                // If deposit was already deducted, refund it
-                if (ride.depositDeducted && ride.driverId) {
-                    try {
-                        const { refundRideDeposit } = await import("@/lib/walletService");
-                        await refundRideDeposit(id, `Refund: Driver released trip (${reason || "No reason given"})`);
-                    } catch (refErr) {
-                        console.error("Failed to refund deposit on driver release:", refErr);
-                    }
-                }
-
                 // Update ride: reset driverId to null, status back to REQUESTED
                 const updatedRide = await prisma.ride.update({
                     where: { id },
@@ -94,9 +104,17 @@ export async function POST(
                         startedAt: null,
                         depositDeducted: false,
                         depositAmount: null,
+                        cancelledBy: "DRIVER",
+                        cancellationReason: finalReason,
+                        driverCancellationRemark: cleanRemark || null,
+                        remarkSubmittedAt: cleanRemark ? now : undefined,
+                        cancelledAt: now,
+                        ...(walletRefund?.refunded
+                            ? { walletRefundAmount: walletRefund.amount, walletRefundedAt: now }
+                            : {}),
                         notes: ride.notes
-                            ? `${ride.notes} · [Driver ${driverName} released trip: ${reason || "No reason given"}]`
-                            : `[Driver ${driverName} released trip: ${reason || "No reason given"}]`,
+                            ? `${ride.notes} · ${noteEntry}`
+                            : noteEntry,
                     },
                     include: {
                         rider: { select: { id: true, name: true, phone: true, email: true } },
@@ -112,7 +130,7 @@ export async function POST(
                 if (driverProfileId) {
                     await prisma.rideOffer.updateMany({
                         where: { rideId: id, driverId: driverProfileId },
-                        data: { status: "DECLINED", respondedAt: new Date() }
+                        data: { status: "DECLINED", respondedAt: now }
                     }).catch(() => {});
                 }
 
@@ -127,7 +145,9 @@ export async function POST(
                                 bookingReference: ride.bookingReference,
                                 driverId: driverProfileId,
                                 driverName,
-                                reason: reason || "Driver released trip",
+                                reason: finalReason,
+                                remark: cleanRemark || finalReason,
+                                walletRefundedAmount: walletRefund?.refunded ? walletRefund.amount : 0,
                                 clientName: ride.rider?.name || ride.guestName,
                                 pickup: ride.originAddress,
                                 destination: ride.destAddress,
@@ -137,7 +157,7 @@ export async function POST(
                 } catch {}
 
                 // Broadcast SSE:
-                // 1. Tell this specific driver: ride is cancelled/cleared from their queue
+                // 1. Tell this specific driver: ride is cancelled/cleared from their queue + refund confirmation
                 rideStreamManager.publish({
                     type: "RIDE_CANCELLED",
                     rideId: id,
@@ -146,10 +166,12 @@ export async function POST(
                         ...updatedRide,
                         cancelledBy: "DRIVER",
                         driverReleased: true,
-                        reason: reason || "Driver released trip",
+                        reason: finalReason,
+                        driverCancellationRemark: cleanRemark || null,
+                        walletRefund,
                         message: "Trip cancelled and returned to dispatch queue."
                     },
-                    timestamp: new Date().toISOString()
+                    timestamp: now.toISOString()
                 });
 
                 // 2. Tell the customer: searching for another driver
@@ -163,7 +185,7 @@ export async function POST(
                         driverId: null,
                         message: "Your driver had to cancel. Re-matching you with another nearby driver..."
                     },
-                    timestamp: new Date().toISOString()
+                    timestamp: now.toISOString()
                 });
 
                 // 3. Re-dispatch to other nearby online drivers & notify Dispatch dashboard
@@ -171,37 +193,49 @@ export async function POST(
                     type: "RIDE_REQUESTED",
                     rideId: id,
                     data: updatedRide,
-                    timestamp: new Date().toISOString()
+                    timestamp: now.toISOString()
                 });
 
-                DispatchEngine.autoDispatchRide(id).catch((err) =>
-                    console.error("Auto-redispatch error after driver release:", err)
-                );
+                let redispatchTimer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    await Promise.race([
+                        DispatchEngine.autoDispatchRide(id),
+                        new Promise<void>((resolve) => {
+                            redispatchTimer = setTimeout(resolve, 3500);
+                        }),
+                    ]);
+                } catch (err) {
+                    console.error("Auto-redispatch error after driver release:", err);
+                } finally {
+                    if (redispatchTimer) clearTimeout(redispatchTimer);
+                }
 
                 return NextResponse.json({
                     success: true,
                     action: "RETURNED_TO_POOL",
                     message: "Trip cancelled and returned to dispatch pool for reassignment.",
+                    walletRefund,
                     ride: updatedRide
                 });
             } else {
                 // Driver requested terminal cancellation (e.g. Passenger No-Show / Fraud)
-                if (ride.depositDeducted && ride.driverId) {
-                    try {
-                        const { refundRideDeposit } = await import("@/lib/walletService");
-                        await refundRideDeposit(id, `Refund: Driver cancelled trip (${reason || "Terminal cancellation"})`);
-                    } catch (refErr) {
-                        console.error("Failed to refund deposit on driver cancel:", refErr);
-                    }
-                }
-
                 const updatedRide = await prisma.ride.update({
                     where: { id },
                     data: {
                         status: "CANCELLED",
+                        depositDeducted: false,
+                        depositAmount: null,
+                        cancelledBy: "DRIVER",
+                        cancellationReason: finalReason,
+                        driverCancellationRemark: cleanRemark || null,
+                        remarkSubmittedAt: cleanRemark ? now : undefined,
+                        cancelledAt: now,
+                        ...(walletRefund?.refunded
+                            ? { walletRefundAmount: walletRefund.amount, walletRefundedAt: now }
+                            : {}),
                         notes: ride.notes
-                            ? `${ride.notes} · [Driver ${driverName} cancelled trip: ${reason || "Terminal"}]`
-                            : `[Driver ${driverName} cancelled trip: ${reason || "Terminal"}]`,
+                            ? `${ride.notes} · ${noteEntry}`
+                            : noteEntry,
                     },
                     include: {
                         rider: { select: { id: true, name: true, phone: true, email: true } },
@@ -215,7 +249,7 @@ export async function POST(
 
                 await prisma.rideOffer.updateMany({
                     where: { rideId: id, status: "PENDING" },
-                    data: { status: "EXPIRED", respondedAt: new Date() }
+                    data: { status: "EXPIRED", respondedAt: now }
                 }).catch(() => {});
 
                 try {
@@ -228,7 +262,9 @@ export async function POST(
                                 bookingReference: ride.bookingReference,
                                 driverId: driverProfileId,
                                 driverName,
-                                reason: reason || "Driver terminated trip",
+                                reason: finalReason,
+                                remark: cleanRemark || finalReason,
+                                walletRefundedAmount: walletRefund?.refunded ? walletRefund.amount : 0,
                                 clientName: ride.rider?.name || ride.guestName,
                             })
                         }
@@ -242,15 +278,18 @@ export async function POST(
                     data: {
                         ...updatedRide,
                         cancelledBy: "DRIVER",
-                        reason: reason || "Driver cancelled trip"
+                        reason: finalReason,
+                        driverCancellationRemark: cleanRemark || null,
+                        walletRefund,
                     },
-                    timestamp: new Date().toISOString()
+                    timestamp: now.toISOString()
                 });
 
                 return NextResponse.json({
                     success: true,
                     action: "CANCELLED",
                     message: "Trip has been cancelled.",
+                    walletRefund,
                     ride: updatedRide
                 });
             }
@@ -260,9 +299,21 @@ export async function POST(
         // CASE 2: CUSTOMER / RIDER CANCELLATION
         // ─────────────────────────────────────────────────────────────────────
         const previousDriverId = ride.driverId;
-        const previousDriverUserId = ride.driver?.userId;
         const customerName = ride.rider?.name || ride.guestName || "Customer";
         const isAfterStart = Boolean(ride.startedAt || ride.status === "IN_PROGRESS");
+        const cleanCustomerReason = (typeof reason === "string" && reason.trim()) ? reason.trim() : (isAfterStart ? "Cancelled after trip started" : "Customer cancelled");
+        const now = new Date();
+
+        // Refund any deducted driver wallet deposit immediately (< 5s), whether pre-start or after-start
+        let walletRefund: { refunded: boolean; amount?: number; balance?: number; message?: string } = { refunded: false, amount: 0 };
+        if (ride.depositDeducted || previousDriverId) {
+            try {
+                const { refundRideDeposit } = await import("@/lib/walletService");
+                walletRefund = await refundRideDeposit(id, `Refund: Customer cancelled trip (${cleanCustomerReason})`);
+            } catch (refundErr) {
+                console.error("Refund on customer cancellation error:", refundErr);
+            }
+        }
 
         // Scenario B: In-Progress Cancellation (Ride already started)
         if (isAfterStart) {
@@ -276,10 +327,16 @@ export async function POST(
                     cancelledAfterStart: true,
                     cancellationFare,
                     paymentAwaitingPassenger: true,
+                    cancelledBy: "RIDER",
+                    cancellationReason: cleanCustomerReason,
+                    cancelledAt: now,
+                    ...(walletRefund?.refunded
+                        ? { depositDeducted: false, depositAmount: null, walletRefundAmount: walletRefund.amount, walletRefundedAt: now }
+                        : {}),
                     actualDistanceTravelled: body.actualDistanceTravelled ? Number(body.actualDistanceTravelled) : undefined,
                     notes: ride.notes
-                        ? `${ride.notes} · [In-progress cancel requested: ${reason || "Cancelled mid-trip"}]`
-                        : `[In-progress cancel requested: ${reason || "Cancelled mid-trip"}]`,
+                        ? `${ride.notes} · [In-progress cancel requested: ${cleanCustomerReason}]`
+                        : `[In-progress cancel requested: ${cleanCustomerReason}]`,
                 },
                 include: {
                     rider: { select: { id: true, name: true, phone: true, email: true } },
@@ -299,11 +356,12 @@ export async function POST(
                 fare: cancellationFare,
                 cancellationFare,
                 cancellationType: "AFTER_START",
-                reason: reason || "Cancelled after trip started",
+                reason: cleanCustomerReason,
                 originAddress: ride.originAddress,
                 destAddress: ride.destAddress,
                 driverName: ride.driver?.user?.name || "Driver",
                 paymentAwaitingPassenger: true,
+                walletRefund,
                 message: `Trip cancelled mid-journey. Cancellation fare of $${cancellationFare.toFixed(2)} is due.`
             };
 
@@ -312,7 +370,7 @@ export async function POST(
                 rideId: id,
                 driverId: previousDriverId || undefined,
                 data: paymentPayload,
-                timestamp: new Date().toISOString()
+                timestamp: now.toISOString()
             });
 
             rideStreamManager.publish({
@@ -320,7 +378,7 @@ export async function POST(
                 rideId: id,
                 driverId: previousDriverId || undefined,
                 data: updatedRide,
-                timestamp: new Date().toISOString()
+                timestamp: now.toISOString()
             });
 
             // Audit log
@@ -333,9 +391,10 @@ export async function POST(
                             rideId: id,
                             bookingReference: ride.bookingReference,
                             clientName: customerName,
-                            reason: reason || "Cancelled mid-trip",
+                            reason: cleanCustomerReason,
                             cancellationFare,
                             assignedDriverId: previousDriverId,
+                            walletRefundedAmount: walletRefund?.refunded ? walletRefund.amount : 0,
                         })
                     }
                 });
@@ -347,27 +406,24 @@ export async function POST(
                 cancellationFare,
                 action: "PAYMENT_REQUIRED",
                 message: "Trip was cancelled after start. Please settle the cancellation fare.",
+                walletRefund,
                 ride: updatedRide
             });
-        }
-
-        // Standard Pre-Trip Cancellation: Refund driver deposit if it was deducted
-        if (ride.depositDeducted && previousDriverId) {
-            try {
-                const { refundRideDeposit } = await import("@/lib/walletService");
-                await refundRideDeposit(id, `Refund: Customer cancelled trip (${reason || "Customer cancelled"})`);
-            } catch (refundErr) {
-                console.error("Refund on customer cancellation error:", refundErr);
-            }
         }
 
         const updatedRide = await prisma.ride.update({
             where: { id },
             data: {
                 status: "CANCELLED",
+                cancelledBy: requestedCancelledBy || "RIDER",
+                cancellationReason: cleanCustomerReason,
+                cancelledAt: now,
+                ...(walletRefund?.refunded
+                    ? { depositDeducted: false, depositAmount: null, walletRefundAmount: walletRefund.amount, walletRefundedAt: now }
+                    : {}),
                 notes: ride.notes
-                    ? `${ride.notes} · [Customer cancelled: ${reason || "No reason given"}]`
-                    : `[Customer cancelled: ${reason || "No reason given"}]`,
+                    ? `${ride.notes} · [Customer cancelled: ${cleanCustomerReason}]`
+                    : `[Customer cancelled: ${cleanCustomerReason}]`,
             },
             include: {
                 rider: { select: { id: true, name: true, phone: true, email: true } },
@@ -382,7 +438,7 @@ export async function POST(
         // Expire all pending offers
         await prisma.rideOffer.updateMany({
             where: { rideId: id, status: "PENDING" },
-            data: { status: "EXPIRED", respondedAt: new Date() }
+            data: { status: "EXPIRED", respondedAt: now }
         }).catch(() => {});
 
         // Create audit log
@@ -395,9 +451,10 @@ export async function POST(
                         rideId: id,
                         bookingReference: ride.bookingReference,
                         clientName: customerName,
-                        reason: reason || "Customer cancelled",
+                        reason: cleanCustomerReason,
                         assignedDriverId: previousDriverId,
                         assignedDriverName: ride.driver?.user?.name,
+                        walletRefundedAmount: walletRefund?.refunded ? walletRefund.amount : 0,
                     })
                 }
             });
@@ -405,24 +462,26 @@ export async function POST(
 
         // Broadcast RIDE_CANCELLED to:
         // 1. General stream (All dashboards, Dispatch, Available trips queue)
-        // 2. Targeted driver channel (so the assigned driver receives high priority alert)
+        // 2. Targeted driver channel (so the assigned driver receives high priority alert & writes remark)
         rideStreamManager.publish({
             type: "RIDE_CANCELLED",
             rideId: id,
             driverId: previousDriverId || undefined,
             data: {
                 ...updatedRide,
-                cancelledBy: "RIDER",
-                reason: reason || "Cancelled by customer",
+                cancelledBy: requestedCancelledBy || "RIDER",
+                reason: cleanCustomerReason,
+                walletRefund,
                 message: `Passenger ${customerName} has cancelled ride #${ride.bookingReference || id.slice(-6).toUpperCase()}.`
             },
-            timestamp: new Date().toISOString()
+            timestamp: now.toISOString()
         });
 
         return NextResponse.json({
             success: true,
             action: "CANCELLED",
             message: "Ride cancelled successfully.",
+            walletRefund,
             ride: updatedRide
         });
 

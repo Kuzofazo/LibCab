@@ -296,6 +296,7 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
     try {
+        await ensureRideSchema();
         const body = await req.json();
         const { rideId, sessionId, status, reason } = body;
 
@@ -328,6 +329,10 @@ export async function PATCH(req: Request) {
             return NextResponse.json({ error: "Unauthorized to modify authenticated ride without session" }, { status: 401 });
         }
 
+        const now = new Date();
+        let walletRefund: { refunded: boolean; amount?: number; balance?: number; message?: string } = { refunded: false, amount: 0 };
+        const cleanReason = (typeof reason === "string" && reason.trim()) ? reason.trim() : "Cancelled by guest customer";
+
         if (status === "CANCELLED") {
             if (validRide.status === "COMPLETED") {
                 return NextResponse.json({ error: "Cannot cancel a ride that has already been completed." }, { status: 400 });
@@ -336,10 +341,10 @@ export async function PATCH(req: Request) {
                 return NextResponse.json(validRide);
             }
 
-            if (validRide.depositDeducted && validRide.driverId) {
+            if (validRide.depositDeducted || validRide.driverId) {
                 try {
                     const { refundRideDeposit } = await import("@/lib/walletService");
-                    await refundRideDeposit(rideId, `Refund: Guest customer cancelled trip (${reason || "Customer cancelled"})`);
+                    walletRefund = await refundRideDeposit(rideId, `Refund: Guest customer cancelled trip (${cleanReason})`);
                 } catch (refundErr) {
                     console.error("Refund on guest ride cancellation error:", refundErr);
                 }
@@ -351,9 +356,17 @@ export async function PATCH(req: Request) {
             data: {
                 status,
                 ...(status === "CANCELLED" ? {
+                    cancelledBy: "RIDER",
+                    cancellationReason: cleanReason,
+                    cancelledAt: now,
+                    depositDeducted: false,
+                    depositAmount: null,
+                    ...(walletRefund?.refunded
+                        ? { walletRefundAmount: walletRefund.amount, walletRefundedAt: now }
+                        : {}),
                     notes: validRide.notes
-                        ? `${validRide.notes} · [Guest cancelled: ${reason || "Cancelled by customer"}]`
-                        : `[Guest cancelled: ${reason || "Cancelled by customer"}]`,
+                        ? `${validRide.notes} · [Guest cancelled: ${cleanReason}]`
+                        : `[Guest cancelled: ${cleanReason}]`,
                 } : {})
             },
             include: {
@@ -369,7 +382,7 @@ export async function PATCH(req: Request) {
         if (status === "CANCELLED") {
             await prisma.rideOffer?.updateMany?.({
                 where: { rideId, status: "PENDING" },
-                data: { status: "EXPIRED", respondedAt: new Date() },
+                data: { status: "EXPIRED", respondedAt: now },
             })?.catch?.(() => {});
         }
 
@@ -387,10 +400,11 @@ export async function PATCH(req: Request) {
                     data: {
                         ...updatedRide,
                         cancelledBy: "RIDER",
-                        reason: reason || "Cancelled by guest customer",
+                        reason: cleanReason,
+                        walletRefund,
                         message: `Guest passenger ${validRide.guestName || "Customer"} cancelled ride #${validRide.bookingReference || rideId.slice(-6).toUpperCase()}.`
                     },
-                    timestamp: new Date().toISOString()
+                    timestamp: now.toISOString()
                 });
             }
 
@@ -399,7 +413,7 @@ export async function PATCH(req: Request) {
                 rideId: updatedRide.id,
                 driverId: updatedRide.driverId || undefined,
                 data: updatedRide,
-                timestamp: new Date().toISOString()
+                timestamp: now.toISOString()
             });
         } catch {}
 
@@ -418,7 +432,14 @@ export async function PATCH(req: Request) {
                 await prisma.dispatcherLog.create({
                     data: {
                         action: "CUSTOMER_CANCELLED",
-                        details: JSON.stringify({ rideId, guestName: validRide.guestName, sessionId: sessionId || undefined })
+                        details: JSON.stringify({
+                            rideId,
+                            guestName: validRide.guestName,
+                            reason: cleanReason,
+                            assignedDriverId: validRide.driverId,
+                            walletRefundedAmount: walletRefund?.refunded ? walletRefund.amount : 0,
+                            sessionId: sessionId || undefined,
+                        })
                     }
                 });
             } catch {}

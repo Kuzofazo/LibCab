@@ -329,6 +329,12 @@ export default function AdminDashboard() {
                                         <p className="text-xs text-slate-500 font-semibold truncate">
                                             {ride.originAddress} → {ride.destAddress}
                                         </p>
+                                        {(ride.driverCancellationRemark || Number(ride.walletRefundAmount || 0) > 0) && (
+                                            <p className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200/70 px-2.5 py-1 rounded-xl font-semibold mt-1.5">
+                                                {ride.driverCancellationRemark ? `Remark: "${ride.driverCancellationRemark}"` : "Driver deposit refunded"}
+                                                {Number(ride.walletRefundAmount || 0) > 0 ? ` · Refunded +${Number(ride.walletRefundAmount).toFixed(0)} LRD` : ""}
+                                            </p>
+                                        )}
                                         <div className="flex items-center gap-2 mt-1">
                                             <Clock size={10} className="text-slate-400" />
                                             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">

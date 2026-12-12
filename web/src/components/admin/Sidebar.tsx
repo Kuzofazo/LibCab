@@ -23,7 +23,8 @@ import {
     CalendarClock,
     Luggage,
     Wallet,
-    X
+    X,
+    MessageSquareWarning
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -35,6 +36,7 @@ const menuItems = [
     { icon: Radio, label: "FLEET TRACKING", href: "/admin/fleet" },
     { icon: Building2, label: "COMPANIES", href: "/admin/companies" },
     { icon: Map, label: "DISPATCH", href: "/admin/dispatch" },
+    { icon: MessageSquareWarning, label: "CANCELLATIONS", href: "/admin/cancellations", isNewFeature: true },
     { icon: Luggage, label: "LOST ITEMS", href: "/admin/lost-items", isNewFeature: true },
     { icon: Star, label: "REVIEWS & QUALITY", href: "/admin/reviews" },
     { icon: Lightbulb, label: "INSIGHTS", href: "/admin/insights" },

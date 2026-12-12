@@ -399,6 +399,15 @@ model Ride {
   actualDistanceTravelled  Float?
   paymentConfirmedAt       DateTime?
   paymentAwaitingPassenger Boolean   @default(false)
+
+  // Cancellation Remarks & Instant Wallet Refund Tracking
+  cancelledBy              String?   // DRIVER, RIDER, ADMIN
+  cancellationReason       String?
+  driverCancellationRemark String?
+  remarkSubmittedAt        DateTime?
+  cancelledAt              DateTime?
+  walletRefundedAt         DateTime?
+  walletRefundAmount       Float?
 }
 
 model PaymentTransaction {

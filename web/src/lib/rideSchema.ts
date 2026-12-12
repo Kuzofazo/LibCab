@@ -44,7 +44,14 @@ export async function ensureRideSchema(): Promise<void> {
                     ADD COLUMN IF NOT EXISTS "cancellationFare" DOUBLE PRECISION,
                     ADD COLUMN IF NOT EXISTS "actualDistanceTravelled" DOUBLE PRECISION,
                     ADD COLUMN IF NOT EXISTS "paymentConfirmedAt" TIMESTAMP(3),
-                    ADD COLUMN IF NOT EXISTS "paymentAwaitingPassenger" BOOLEAN NOT NULL DEFAULT FALSE;
+                    ADD COLUMN IF NOT EXISTS "paymentAwaitingPassenger" BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS "cancelledBy" TEXT,
+                    ADD COLUMN IF NOT EXISTS "cancellationReason" TEXT,
+                    ADD COLUMN IF NOT EXISTS "driverCancellationRemark" TEXT,
+                    ADD COLUMN IF NOT EXISTS "remarkSubmittedAt" TIMESTAMP(3),
+                    ADD COLUMN IF NOT EXISTS "cancelledAt" TIMESTAMP(3),
+                    ADD COLUMN IF NOT EXISTS "walletRefundedAt" TIMESTAMP(3),
+                    ADD COLUMN IF NOT EXISTS "walletRefundAmount" DOUBLE PRECISION;
             EXCEPTION WHEN others THEN
                 -- Preserve availability even if DDL privileges are restricted
                 NULL;
