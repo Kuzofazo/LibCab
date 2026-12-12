@@ -103,7 +103,7 @@ export default function PublicTrackRidePage() {
 
     useEffect(() => {
         fetchRideStatus();
-        const interval = setInterval(fetchRideStatus, 5000); // Poll every 5s fallback
+        const interval = setInterval(fetchRideStatus, 2500); // Live 2.5s sync (Vercel-safe)
         return () => clearInterval(interval);
     }, [rideId]);
 
@@ -226,26 +226,30 @@ export default function PublicTrackRidePage() {
 
     const routes: any[] = [];
     if (ride && ride.originLat && ride.originLng && ride.destLat && ride.destLng) {
-        if (["ACCEPTED", "EN_ROUTE"].includes(ride.status) && ride.driver?.currentLat && ride.driver?.currentLng) {
-            routes.push({
-                id: "driver-to-pickup",
-                origin: [ride.driver.currentLat, ride.driver.currentLng] as [number, number],
-                destination: [ride.originLat, ride.originLng] as [number, number],
-                color: "#10b981",
-            });
-        } else if (ride.status === "IN_PROGRESS" && ride.driver?.currentLat && ride.driver?.currentLng) {
+        if (ride.status === "IN_PROGRESS") {
+            const startLat = ride.driver?.currentLat ?? ride.originLat;
+            const startLng = ride.driver?.currentLng ?? ride.originLng;
             routes.push({
                 id: "trip-in-progress",
-                origin: [ride.driver.currentLat, ride.driver.currentLng] as [number, number],
-                destination: [ride.destLat, ride.destLng] as [number, number],
-                color: "#ef4444",
+                origin: [Number(startLat), Number(startLng)] as [number, number],
+                destination: [Number(ride.destLat), Number(ride.destLng)] as [number, number],
+                color: "#2563eb",
             });
         } else {
+            if (["ACCEPTED", "EN_ROUTE", "ASSIGNED", "ARRIVED"].includes(ride.status) && ride.driver?.currentLat && ride.driver?.currentLng) {
+                routes.push({
+                    id: "driver-to-pickup",
+                    origin: [Number(ride.driver.currentLat), Number(ride.driver.currentLng)] as [number, number],
+                    destination: [Number(ride.originLat), Number(ride.originLng)] as [number, number],
+                    color: "#059669",
+                });
+            }
             routes.push({
                 id: "standard-route",
-                origin: [ride.originLat, ride.originLng] as [number, number],
-                destination: [ride.destLat, ride.destLng] as [number, number],
-                color: "#ef4444",
+                origin: [Number(ride.originLat), Number(ride.originLng)] as [number, number],
+                destination: [Number(ride.destLat), Number(ride.destLng)] as [number, number],
+                color: "#64748b",
+                dashed: true,
             });
         }
     }

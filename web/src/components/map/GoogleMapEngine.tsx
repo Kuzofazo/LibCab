@@ -5,41 +5,14 @@ import { APIProvider, Map as GoogleMap, AdvancedMarker, InfoWindow, useMap } fro
 import { cn } from "@/lib/utils";
 import type { MapMarker, MapRoute, MapProps } from "@/components/MapComponent";
 import Vehicle3DMarker from "@/components/map/Vehicle3DMarker";
-
-// ─── Route cache ───────────────────────────────────────────────────────────
-type LatLng = { lat: number; lng: number };
-const routeCache = new Map<string, LatLng[]>();
+import { fetchRoadRoute } from "@/lib/routing";
 
 function routeKey(origin: [number, number], dest: [number, number]): string {
     return `${origin[0].toFixed(4)},${origin[1].toFixed(4)}-${dest[0].toFixed(4)},${dest[1].toFixed(4)}`;
 }
 
-async function fetchOSRMRoute(
-    origin: [number, number],
-    dest: [number, number]
-): Promise<LatLng[] | null> {
-    const key = routeKey(origin, dest);
-    if (routeCache.has(key)) return routeCache.get(key)!;
-
-    try {
-        const res = await fetch(
-            `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${dest[1]},${dest[0]}?overview=full&geometries=geojson`
-        );
-        if (!res.ok) return null;
-        const data = await res.json();
-        if (!data.routes?.[0]) return null;
-        const coords = data.routes[0].geometry.coordinates.map(
-            ([lng, lat]: [number, number]) => ({ lat, lng })
-        );
-        routeCache.set(key, coords);
-        return coords;
-    } catch {
-        return null;
-    }
-}
-
-// ─── Smooth driver marker animation (Google AdvancedMarker via DOM) ────────
-const ANIMATE_DURATION_MS = 1200;
+// ─── Smooth driver marker animation ────────────────────────────────────────
+const ANIMATE_DURATION_MS = 1100;
 
 function animateLatLng(
     setPos: (p: { lat: number; lng: number }) => void,
@@ -59,7 +32,6 @@ function animateLatLng(
     requestAnimationFrame(step);
 }
 
-// ─── Single driver marker with smooth position animation ──────────────────
 function AnimatedDriverMarker({
     marker,
     onMarkerClick,
@@ -127,7 +99,7 @@ function AnimatedDriverMarker({
     );
 }
 
-// ─── Inner map with route drawing ─────────────────────────────────────────
+// ─── Inner map with smart bounds & OSRM road polylines ─────────────────────
 function InnerGoogleMap({
     markers,
     routes,
@@ -141,82 +113,145 @@ function InnerGoogleMap({
 }) {
     const map = useMap();
     const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null);
+    const [followLive, setFollowLive] = useState(true);
     const polylinesRef = useRef<google.maps.Polyline[]>([]);
     const prevRouteKeysRef = useRef<string>("");
+    const lastFitStageKeyRef = useRef<string>("");
 
-    // ─── Fit bounds ─────────────────────────────────────────────────────────
+    useEffect(() => {
+        if (!map) return;
+        const dragListener = map.addListener("dragstart", () => {
+            setFollowLive(false);
+        });
+        return () => {
+            dragListener.remove();
+        };
+    }, [map]);
+
+    // Fit bounds cleanly when stage/endpoints change; avoid yanking zoom on every GPS tick
     useEffect(() => {
         if (!map || markers.length === 0) return;
+        const stageKey =
+            routes.map((r) => r.id).join("|") +
+            "::" +
+            markers.filter((m) => !m.type.includes("DRIVER")).map((m) => `${m.id}:${m.lat.toFixed(3)},${m.lng.toFixed(3)}`).join("|") +
+            "::" +
+            (markers.some((m) => m.type === "ASSIGNED_DRIVER") ? "hasAssigned" : "pool");
+
+        if (stageKey === lastFitStageKeyRef.current) {
+            if (followLive) {
+                const primaryDriver = markers.find((m) => m.type === "ASSIGNED_DRIVER");
+                if (primaryDriver) {
+                    map.panTo({ lat: primaryDriver.lat, lng: primaryDriver.lng });
+                }
+            }
+            return;
+        }
+
+        lastFitStageKeyRef.current = stageKey;
         const bounds = new google.maps.LatLngBounds();
         markers.forEach((m) => bounds.extend({ lat: m.lat, lng: m.lng }));
         if (markers.length === 1) {
             map.setCenter({ lat: markers[0].lat, lng: markers[0].lng });
         } else {
-            map.fitBounds(bounds, 80);
+            map.fitBounds(bounds, 75);
         }
-    }, [map, markers]);
+    }, [map, markers, routes, followLive]);
 
-    // ─── Route drawing (cached) ──────────────────────────────────────────────
+    // Route drawing (race-safe & cached via shared OSRM helper)
     useEffect(() => {
-        if (!map || routes.length === 0) return;
+        if (!map) return;
+        if (routes.length === 0) {
+            polylinesRef.current.forEach((p) => p.setMap(null));
+            polylinesRef.current = [];
+            prevRouteKeysRef.current = "";
+            return;
+        }
 
-        // Build a key representing all routes — only re-fetch if routes actually changed
-        const newKey = routes.map(r => routeKey(r.origin, r.destination)).join("|");
+        const newKey = routes.map((r) => `${r.id}:${routeKey(r.origin, r.destination)}:${Boolean(r.dashed)}`).join("|");
         if (newKey === prevRouteKeysRef.current) return;
         prevRouteKeysRef.current = newKey;
 
-        // Remove old polylines
-        polylinesRef.current.forEach(p => p.setMap(null));
+        let cancelled = false;
+        polylinesRef.current.forEach((p) => p.setMap(null));
         polylinesRef.current = [];
 
-        routes.forEach(async (route) => {
-            const coords = await fetchOSRMRoute(route.origin, route.destination);
+        (async () => {
+            let primaryDistKm = 0;
+            let primaryMinutes = 0;
 
-            const path = coords || [
-                { lat: route.origin[0], lng: route.origin[1] },
-                { lat: route.destination[0], lng: route.destination[1] },
-            ];
+            for (let idx = 0; idx < routes.length; idx++) {
+                const route = routes[idx];
+                const result = await fetchRoadRoute(route.origin, route.destination);
+                if (cancelled || !map) return;
 
-            const poly = new google.maps.Polyline({
-                path,
-                map,
-                strokeColor: route.color || "#0f172a",
-                strokeWeight: 5,
-                strokeOpacity: 0.9,
-            });
-            polylinesRef.current.push(poly);
+                const path = result.coords.map(([lat, lng]) => ({ lat, lng }));
+                const isDashed = Boolean(route.dashed || route.dashArray);
 
-            if (onRouteCalculated && coords) {
-                let totalMetres = 0;
-                for (let i = 1; i < coords.length; i++) {
-                    const dLat = (coords[i].lat - coords[i-1].lat) * Math.PI / 180;
-                    const dLng = (coords[i].lng - coords[i-1].lng) * Math.PI / 180;
-                    const a = Math.sin(dLat/2)**2 + Math.cos(coords[i-1].lat*Math.PI/180)*Math.cos(coords[i].lat*Math.PI/180)*Math.sin(dLng/2)**2;
-                    totalMetres += 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+                const poly = new google.maps.Polyline({
+                    path,
+                    map,
+                    strokeColor: route.color || "#0f172a",
+                    strokeWeight: isDashed ? 3 : 5,
+                    strokeOpacity: isDashed ? 0.55 : 0.92,
+                    ...(isDashed
+                        ? {
+                              icons: [
+                                  {
+                                      icon: { path: "M 0,-1 0,1", strokeOpacity: 0.8, scale: 3 },
+                                      offset: "0",
+                                      repeat: "14px",
+                                  },
+                              ],
+                          }
+                        : {}),
+                });
+                polylinesRef.current.push(poly);
+
+                if (idx === 0) {
+                    primaryDistKm = result.distanceKm;
+                    primaryMinutes = result.durationMinutes;
                 }
-                const distKm = totalMetres / 1000;
-                const eta = Math.ceil((distKm / 28) * 60);
-                onRouteCalculated({ distance: `${distKm.toFixed(2)} km`, eta: `${eta} min`, steps: [] });
             }
-        });
+
+            if (!cancelled && onRouteCalculated && primaryDistKm > 0) {
+                onRouteCalculated({
+                    distance: `${primaryDistKm.toFixed(2)} km`,
+                    eta: `${primaryMinutes} min`,
+                    steps: [],
+                });
+            }
+        })();
 
         return () => {
-            polylinesRef.current.forEach(p => p.setMap(null));
+            cancelled = true;
+            polylinesRef.current.forEach((p) => p.setMap(null));
             polylinesRef.current = [];
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [map, routes]);
 
     const driverMarkers = markers.filter(
-        m => m.type === "ASSIGNED_DRIVER" || m.type === "AVAILABLE_DRIVER" || m.type === "BUSY_DRIVER"
+        (m) => m.type === "ASSIGNED_DRIVER" || m.type === "AVAILABLE_DRIVER" || m.type === "BUSY_DRIVER"
     );
     const staticMarkers = markers.filter(
-        m => m.type !== "ASSIGNED_DRIVER" && m.type !== "AVAILABLE_DRIVER" && m.type !== "BUSY_DRIVER"
+        (m) => m.type !== "ASSIGNED_DRIVER" && m.type !== "AVAILABLE_DRIVER" && m.type !== "BUSY_DRIVER"
     );
+
+    const handleRecenter = () => {
+        if (!map || markers.length === 0) return;
+        setFollowLive(true);
+        const bounds = new google.maps.LatLngBounds();
+        markers.forEach((m) => bounds.extend({ lat: m.lat, lng: m.lng }));
+        if (markers.length === 1) {
+            map.setCenter({ lat: markers[0].lat, lng: markers[0].lng });
+        } else {
+            map.fitBounds(bounds, 75);
+        }
+    };
 
     return (
         <>
-            {/* Animated driver markers */}
             {driverMarkers.map((m) => (
                 <AnimatedDriverMarker
                     key={`driver-${m.id}`}
@@ -230,7 +265,6 @@ function InnerGoogleMap({
                 />
             ))}
 
-            {/* Static markers: pickup, destination, my_location */}
             {staticMarkers.map((m) => {
                 const isPickup = m.type === "PICKUP";
                 const isMyLocation = m.type === "MY_LOCATION";
@@ -245,7 +279,6 @@ function InnerGoogleMap({
                             }}
                         >
                             {isMyLocation ? (
-                                /* Pulsing blue dot for customer's own location */
                                 <div className="relative w-5 h-5">
                                     <div className="absolute inset-0 rounded-full bg-blue-400 opacity-30 animate-ping" />
                                     <div className="absolute inset-[3px] rounded-full bg-blue-600 border-2 border-white shadow-md" />
@@ -270,7 +303,7 @@ function InnerGoogleMap({
                                 </div>
                             ) : (
                                 <div className="relative flex flex-col items-center justify-center cursor-pointer group">
-                                    <div className="w-6 h-6 rounded-md bg-black border-2 border-white shadow-xl flex items-center justify-center transition-transform group-hover:scale-110">
+                                    <div className="w-6 h-6 rounded-md bg-red-600 border-2 border-white shadow-xl flex items-center justify-center transition-transform group-hover:scale-110">
                                         <div className="w-2.5 h-2.5 rounded-xs bg-white" />
                                     </div>
                                 </div>
@@ -298,6 +331,16 @@ function InnerGoogleMap({
                     </React.Fragment>
                 );
             })}
+
+            {!followLive && (
+                <button
+                    type="button"
+                    onClick={handleRecenter}
+                    className="absolute bottom-3 right-3 z-20 px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-black uppercase tracking-wider shadow-lg border border-white/15 cursor-pointer"
+                >
+                    Re-center Live
+                </button>
+            )}
         </>
     );
 }
@@ -314,6 +357,7 @@ export default function GoogleMapEngine({
     className = "",
 }: MapProps) {
     const GOOGLE_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY!;
+    const MAP_ID = process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID";
 
     return (
         <div
@@ -327,14 +371,14 @@ export default function GoogleMapEngine({
                 <GoogleMap
                     defaultCenter={{ lat: center[0], lng: center[1] }}
                     defaultZoom={zoom}
-                    mapId="africab-live-map"
+                    mapId={MAP_ID}
                     gestureHandling="greedy"
                     disableDefaultUI={false}
                     zoomControl={true}
                     streetViewControl={false}
                     fullscreenControl={false}
-                    mapTypeControl={false}
-                    tilt={45}
+                    mapTypeControl={true}
+                    tilt={0}
                     heading={0}
                     style={{ width: "100%", height: "100%" }}
                 >
@@ -346,11 +390,6 @@ export default function GoogleMapEngine({
                     />
                 </GoogleMap>
             </APIProvider>
-
-            {/* Attribution */}
-            <div className="absolute bottom-2 left-2 z-10 text-[8px] text-gray-500/60 pointer-events-none uppercase tracking-widest font-bold">
-                AfriCab Precision Telemetry
-            </div>
         </div>
     );
 }

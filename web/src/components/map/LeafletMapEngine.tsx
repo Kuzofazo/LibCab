@@ -1,42 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import type { MapMarker, MapRoute, MapProps } from "@/components/MapComponent";
+import type { MapMarker, MapProps } from "@/components/MapComponent";
 import { renderVehicle3DMarkerHTML } from "@/components/map/Vehicle3DMarker";
-
-// ─── Route cache (origin+dest hash → polyline coords) ─────────────────────
-const routeCache = new Map<string, [number, number][]>();
-
-function routeKey(origin: [number, number], dest: [number, number]): string {
-    return `${origin[0].toFixed(4)},${origin[1].toFixed(4)}-${dest[0].toFixed(4)},${dest[1].toFixed(4)}`;
-}
-
-async function fetchOSRMRoute(
-    origin: [number, number],
-    dest: [number, number]
-): Promise<[number, number][] | null> {
-    const key = routeKey(origin, dest);
-    if (routeCache.has(key)) return routeCache.get(key)!;
-
-    try {
-        const res = await fetch(
-            `https://router.project-osrm.org/route/v1/driving/${origin[1]},${origin[0]};${dest[1]},${dest[0]}?overview=full&geometries=geojson`
-        );
-        if (!res.ok) return null;
-        const data = await res.json();
-        if (!data.routes?.[0]) return null;
-        const coords = data.routes[0].geometry.coordinates.map(
-            ([lng, lat]: [number, number]) => [lat, lng] as [number, number]
-        );
-        routeCache.set(key, coords);
-        return coords;
-    } catch {
-        return null;
-    }
-}
+import { fetchRoadRoute } from "@/lib/routing";
 
 // ─── Smooth driver marker animation ───────────────────────────────────────
-const ANIMATE_DURATION_MS = 1200;
+const ANIMATE_DURATION_MS = 1100;
 
 function animateMarker(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -47,7 +17,6 @@ function animateMarker(
     const start = performance.now();
     function step(now: number) {
         const t = Math.min((now - start) / ANIMATE_DURATION_MS, 1);
-        // Ease-out cubic
         const ease = 1 - Math.pow(1 - t, 3);
         const lat = from.lat + (to.lat - from.lat) * ease;
         const lng = from.lng + (to.lng - from.lng) * ease;
@@ -77,12 +46,22 @@ export default function LeafletMapEngine({
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const leafletRef = useRef<any>(null);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const staticLayersRef = useRef<any[]>([]); // routes + non-driver markers
+    const staticMarkersRef = useRef<any[]>([]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const driverMarkersRef = useRef<Map<string, any>>(new Map()); // id → Leaflet marker (for smooth animation)
+    const routeLayersRef = useRef<any[]>([]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const driverMarkersRef = useRef<Map<string, any>>(new Map());
     const [ready, setReady] = useState(false);
+    const [followLive, setFollowLive] = useState(true);
+    const followLiveRef = useRef(true);
+    const lastStageFitKeyRef = useRef<string>("");
+    const userMovedRef = useRef(false);
 
-    // 1. Bootstrap Leaflet (dynamic import — no SSR)
+    useEffect(() => {
+        followLiveRef.current = followLive;
+    }, [followLive]);
+
+    // 1. Bootstrap Leaflet + Authentic OpenStreetMap Tiles with CARTO failover
     useEffect(() => {
         if (typeof window === "undefined") return;
 
@@ -90,7 +69,6 @@ export default function LeafletMapEngine({
             if (!containerRef.current || mapRef.current) return;
             leafletRef.current = L;
 
-            // Fix default icon paths broken by bundlers
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             delete (L.Icon.Default.prototype as any)._getIconUrl;
             L.Icon.Default.mergeOptions({
@@ -106,15 +84,31 @@ export default function LeafletMapEngine({
                 attributionControl: false,
             });
 
-            // High performance Carto Voyager tiles (Clean, modern ride-hailing map aesthetic)
-            L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-                attribution: "© OpenStreetMap © CARTO",
+            // OpenStreetMap primary tiles (richest street & landmark coverage across Liberia)
+            let switchedToBackup = false;
+            const osmLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+                attribution: "© OpenStreetMap contributors",
                 maxZoom: 19,
-                subdomains: "abcd",
             }).addTo(map);
 
-            // Zoom control bottom right
-            L.control.zoom({ position: "bottomright" }).addTo(map);
+            osmLayer.on("tileerror", () => {
+                if (switchedToBackup || !mapRef.current) return;
+                switchedToBackup = true;
+                try {
+                    L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+                        attribution: "© OpenStreetMap © CARTO",
+                        maxZoom: 19,
+                        subdomains: "abcd",
+                    }).addTo(map);
+                } catch {}
+            });
+
+            L.control.zoom({ position: "topright" }).addTo(map);
+
+            map.on("dragstart", () => {
+                userMovedRef.current = true;
+                setFollowLive(false);
+            });
 
             mapRef.current = map;
             setReady(true);
@@ -128,43 +122,41 @@ export default function LeafletMapEngine({
                 mapRef.current.remove();
                 mapRef.current = null;
                 driverMarkersRef.current.clear();
+                staticMarkersRef.current = [];
+                routeLayersRef.current = [];
                 setReady(false);
             }
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // 2. Center/zoom change sync
+    // 2. Smoothly follow center change when not manually dragged away
     useEffect(() => {
-        if (!mapRef.current || !ready) return;
+        if (!mapRef.current || !ready || !followLiveRef.current) return;
         const currentCenter = mapRef.current.getCenter();
         const dist = Math.abs(currentCenter.lat - center[0]) + Math.abs(currentCenter.lng - center[1]);
-        if (dist > 0.001) {
-            mapRef.current.setView([center[0], center[1]], zoom, { animate: true });
+        if (dist > 0.00025) {
+            mapRef.current.panTo([center[0], center[1]], { animate: true, duration: 0.7 });
         }
-    }, [center, zoom, ready]);
+    }, [center, ready]);
 
-    // 3. Sync markers + routes
+    // 3. Render & smoothly animate markers
     useEffect(() => {
         if (!mapRef.current || !ready || !leafletRef.current) return;
         const L = leafletRef.current;
 
-        // ── Clear static layers (routes + non-driver markers) ──────────────
-        staticLayersRef.current.forEach((layer) => {
+        staticMarkersRef.current.forEach((layer) => {
             try { mapRef.current?.removeLayer(layer); } catch {}
         });
-        staticLayersRef.current = [];
+        staticMarkersRef.current = [];
 
         const bounds: [number, number][] = [];
-
-        // ── Separate driver markers from static markers ───────────────────
         const driverMarkerIds = new Set(
             markers
-                .filter(m => m.type === "ASSIGNED_DRIVER" || m.type === "AVAILABLE_DRIVER" || m.type === "BUSY_DRIVER")
-                .map(m => m.id)
+                .filter((m) => m.type === "ASSIGNED_DRIVER" || m.type === "AVAILABLE_DRIVER" || m.type === "BUSY_DRIVER")
+                .map((m) => m.id)
         );
 
-        // Remove driver markers that are no longer in the list
         driverMarkersRef.current.forEach((leafletMarker, id) => {
             if (!driverMarkerIds.has(id)) {
                 try { mapRef.current?.removeLayer(leafletMarker); } catch {}
@@ -172,36 +164,25 @@ export default function LeafletMapEngine({
             }
         });
 
-        // ── Render all markers ────────────────────────────────────────────
-        markers.forEach((m) => {
-            if (!m.lat || !m.lng) return;
+        markers.forEach((m: MapMarker) => {
+            if (!Number.isFinite(m.lat) || !Number.isFinite(m.lng)) return;
             bounds.push([m.lat, m.lng]);
 
             const isDriver = m.type === "ASSIGNED_DRIVER" || m.type === "AVAILABLE_DRIVER" || m.type === "BUSY_DRIVER";
-
             let iconHtml = "";
             let anchor: [number, number] = [17, 32];
 
             if (m.type === "MY_LOCATION") {
-                anchor = [10, 10];
+                anchor = [11, 11];
                 iconHtml = `
-                    <div style="position:relative;width:20px;height:20px;">
-                        <div style="position:absolute;inset:0;border-radius:9999px;background:rgba(37,99,235,0.2);animation:ping 1.5s cubic-bezier(0,0,0.2,1) infinite;"></div>
-                        <div style="position:absolute;inset:3px;border-radius:9999px;background:#2563eb;border:2px solid #fff;box-shadow:0 2px 8px rgba(37,99,235,0.5);"></div>
+                    <div style="position:relative;width:22px;height:22px;">
+                        <div style="position:absolute;inset:0;border-radius:9999px;background:rgba(37,99,235,0.28);animation:ping 1.5s cubic-bezier(0,0,0.2,1) infinite;"></div>
+                        <div style="position:absolute;inset:4px;border-radius:9999px;background:#2563eb;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(37,99,235,0.55);"></div>
                     </div>`;
             } else if (m.type === "PICKUP") {
                 anchor = [12, 12];
                 const etaPill = m.etaText ? `
-                    <div style="
-                        position: absolute; top: -30px; left: 50%;
-                        transform: translateX(-50%);
-                        background: #ffffff; color: #0f172a;
-                        font-size: 11px; font-weight: 900;
-                        padding: 3px 8px; border-radius: 9999px;
-                        box-shadow: 0 4px 12px rgba(0,0,0,0.25);
-                        white-space: nowrap; display: flex; align-items: center; gap: 4px;
-                        border: 1px solid rgba(0,0,0,0.08); z-index: 100;
-                    ">
+                    <div style="position:absolute;top:-30px;left:50%;transform:translateX(-50%);background:#ffffff;color:#0f172a;font-size:11px;font-weight:900;padding:3px 8px;border-radius:9999px;box-shadow:0 4px 12px rgba(0,0,0,0.25);white-space:nowrap;display:flex;align-items:center;gap:4px;border:1px solid rgba(0,0,0,0.08);z-index:100;">
                         <span style="display:inline-block;width:6px;height:6px;border-radius:9999px;background:#22c55e;"></span>
                         ${m.etaText}
                     </div>` : "";
@@ -216,7 +197,7 @@ export default function LeafletMapEngine({
                 anchor = [12, 12];
                 iconHtml = `
                     <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;">
-                        <div style="width:20px;height:20px;border-radius:5px;background:#000;border:2.5px solid #fff;box-shadow:0 4px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;">
+                        <div style="width:22px;height:22px;border-radius:6px;background:#dc2626;border:2.5px solid #fff;box-shadow:0 4px 10px rgba(220,38,38,0.4);display:flex;align-items:center;justify-content:center;">
                             <div style="width:7px;height:7px;border-radius:1px;background:#fff;"></div>
                         </div>
                     </div>`;
@@ -229,12 +210,11 @@ export default function LeafletMapEngine({
                         </div>
                     </div>`;
             } else if (isDriver) {
-                const isAssigned = m.type === "ASSIGNED_DRIVER";
                 anchor = [17, 32];
                 iconHtml = renderVehicle3DMarkerHTML({
                     type: m.vehicleType,
                     heading: m.heading || 0,
-                    isAssigned,
+                    isAssigned: m.type === "ASSIGNED_DRIVER",
                     etaText: m.etaText,
                     rating: m.rating,
                     driverName: m.title,
@@ -253,21 +233,18 @@ export default function LeafletMapEngine({
                 </div>`;
 
             if (isDriver) {
-                // ── Smooth-animate existing driver markers ────────────────
                 const existing = driverMarkersRef.current.get(m.id);
                 if (existing) {
                     const prevLatLng = existing.getLatLng();
                     const from = { lat: prevLatLng.lat, lng: prevLatLng.lng };
                     const to = { lat: m.lat, lng: m.lng };
-                    // Only animate if position actually changed
                     if (Math.abs(from.lat - to.lat) > 0.00001 || Math.abs(from.lng - to.lng) > 0.00001) {
                         animateMarker(existing, from, to);
                     }
-                    // Update icon (heading may have changed)
                     const newIcon = L.divIcon({ html: iconHtml, className: "", iconAnchor: anchor });
                     existing.setIcon(newIcon);
+                    existing.setPopupContent(popupContent);
                 } else {
-                    // Create new driver marker
                     const divIcon = L.divIcon({ html: iconHtml, className: "", iconAnchor: anchor });
                     const marker = L.marker([m.lat, m.lng], { icon: divIcon });
                     marker.bindPopup(popupContent, { maxWidth: 240, closeButton: true });
@@ -276,69 +253,109 @@ export default function LeafletMapEngine({
                     driverMarkersRef.current.set(m.id, marker);
                 }
             } else {
-                // Static marker (pickup, destination, my location)
                 const divIcon = L.divIcon({ html: iconHtml, className: "", iconAnchor: anchor });
                 const marker = L.marker([m.lat, m.lng], { icon: divIcon });
                 marker.bindPopup(popupContent, { maxWidth: 240, closeButton: true });
                 marker.on("click", () => { if (onMarkerClick) onMarkerClick(m); });
                 marker.addTo(mapRef.current);
-                staticLayersRef.current.push(marker);
+                staticMarkersRef.current.push(marker);
             }
         });
 
-        // ── Routes via OSRM (cached) ───────────────────────────────────────
-        if (routes && routes.length > 0) {
-            routes.forEach((route) => {
-                if (!route.origin || !route.destination) return;
-                bounds.push(route.origin);
-                bounds.push(route.destination);
+        // Smart auto-fit only when the structural trip stage/endpoints change (not on every GPS tick)
+        const stageKey =
+            routes.map((r) => r.id).join("|") +
+            "::" +
+            markers.filter((m) => !m.type.includes("DRIVER")).map((m) => `${m.id}:${m.lat.toFixed(3)},${m.lng.toFixed(3)}`).join("|") +
+            "::" +
+            (markers.some((m) => m.type === "ASSIGNED_DRIVER") ? "hasAssigned" : "pool");
 
-                fetchOSRMRoute(route.origin, route.destination)
-                    .then((coords) => {
-                        if (!mapRef.current) return;
-                        const lineCoords = coords || [route.origin, route.destination];
-                        const poly = L.polyline(lineCoords, {
-                            color: route.color || "#0f172a",
-                            weight: 5,
-                            opacity: 0.9,
-                            lineJoin: "round",
-                            lineCap: "round",
-                        }).addTo(mapRef.current);
-                        staticLayersRef.current.push(poly);
-
-                        if (onRouteCalculated && coords) {
-                            // Approximate distance from polyline points
-                            let totalMetres = 0;
-                            for (let i = 1; i < coords.length; i++) {
-                                const dLat = (coords[i][0] - coords[i-1][0]) * Math.PI / 180;
-                                const dLng = (coords[i][1] - coords[i-1][1]) * Math.PI / 180;
-                                const a = Math.sin(dLat/2)**2 + Math.cos(coords[i-1][0]*Math.PI/180)*Math.cos(coords[i][0]*Math.PI/180)*Math.sin(dLng/2)**2;
-                                totalMetres += 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-                            }
-                            const distKm = totalMetres / 1000;
-                            const eta = Math.ceil((distKm / 28) * 60);
-                            onRouteCalculated({ distance: `${distKm.toFixed(2)} km`, eta: `${eta} min`, steps: [] });
-                        }
-                    })
-                    .catch(() => {
-                        if (!mapRef.current) return;
-                        const poly = L.polyline([route.origin, route.destination], {
-                            color: route.color || "#0f172a",
-                            weight: 5,
-                            opacity: 0.85,
-                        }).addTo(mapRef.current);
-                        staticLayersRef.current.push(poly);
-                    });
-            });
-        }
-
-        // Fit map bounds if multiple markers/routes exist
-        if (bounds.length > 1) {
+        if (bounds.length > 1 && stageKey !== lastStageFitKeyRef.current) {
+            lastStageFitKeyRef.current = stageKey;
+            userMovedRef.current = false;
+            setFollowLive(true);
             try {
-                mapRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+                mapRef.current.fitBounds(bounds, { padding: [55, 55], maxZoom: 16 });
             } catch {}
         }
-    }, [markers, routes, ready, onMarkerClick, onRouteCalculated]);
+    }, [markers, routes, ready, onMarkerClick]);
+
+    // 4. Road-following OSRM route drawing (race-free cleanup)
+    useEffect(() => {
+        if (!mapRef.current || !ready || !leafletRef.current) return;
+        const L = leafletRef.current;
+        let cancelled = false;
+
+        routeLayersRef.current.forEach((layer) => {
+            try { mapRef.current?.removeLayer(layer); } catch {}
+        });
+        routeLayersRef.current = [];
+
+        if (!routes || routes.length === 0) return;
+
+        (async () => {
+            let primaryDistKm = 0;
+            let primaryMinutes = 0;
+
+            for (let idx = 0; idx < routes.length; idx++) {
+                const route = routes[idx];
+                if (!route.origin || !route.destination) continue;
+                const result = await fetchRoadRoute(route.origin, route.destination);
+                if (cancelled || !mapRef.current) return;
+
+                const poly = L.polyline(result.coords, {
+                    color: route.color || "#0f172a",
+                    weight: route.dashed || route.dashArray ? 4 : 5,
+                    opacity: route.dashed || route.dashArray ? 0.65 : 0.92,
+                    dashArray: route.dashArray || (route.dashed ? "8, 8" : undefined),
+                    lineJoin: "round",
+                    lineCap: "round",
+                }).addTo(mapRef.current);
+
+                routeLayersRef.current.push(poly);
+
+                if (idx === 0) {
+                    primaryDistKm = result.distanceKm;
+                    primaryMinutes = result.durationMinutes;
+                }
+            }
+
+            if (!cancelled && onRouteCalculated && primaryDistKm > 0) {
+                onRouteCalculated({
+                    distance: `${primaryDistKm.toFixed(2)} km`,
+                    eta: `${primaryMinutes} min`,
+                    steps: [],
+                });
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            routeLayersRef.current.forEach((layer) => {
+                try { mapRef.current?.removeLayer(layer); } catch {}
+            });
+            routeLayersRef.current = [];
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [routes, ready]);
+
+    const handleRecenter = () => {
+        if (!mapRef.current) return;
+        setFollowLive(true);
+        userMovedRef.current = false;
+        const pts: [number, number][] = markers
+            .filter((m) => Number.isFinite(m.lat) && Number.isFinite(m.lng))
+            .map((m) => [m.lat, m.lng]);
+        if (pts.length > 1) {
+            try {
+                mapRef.current.fitBounds(pts, { padding: [55, 55], maxZoom: 16 });
+            } catch {}
+        } else if (pts.length === 1) {
+            mapRef.current.setView(pts[0], zoom, { animate: true });
+        } else {
+            mapRef.current.setView([center[0], center[1]], zoom, { animate: true });
+        }
+    };
 
     return (
         <div
@@ -347,9 +364,15 @@ export default function LeafletMapEngine({
             } ${className}`}
         >
             <div ref={containerRef} className="h-full w-full" />
-            <div className="absolute bottom-2 left-2 z-10 text-[8px] text-gray-500/60 pointer-events-none uppercase tracking-widest font-bold">
-                AfriCab Precision Telemetry
-            </div>
+            {!followLive && (
+                <button
+                    type="button"
+                    onClick={handleRecenter}
+                    className="absolute bottom-3 right-3 z-20 px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-black uppercase tracking-wider shadow-lg border border-white/15 cursor-pointer"
+                >
+                    Re-center Live
+                </button>
+            )}
         </div>
     );
 }

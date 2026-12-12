@@ -60,8 +60,20 @@ function smoothAngle(prev: number, next: number, alpha: number): number {
     return (prev + alpha * diff + 360) % 360;
 }
 
+export interface GpsFilterOptions {
+    maxAccuracyMetres?: number;
+    bootstrapMaxAccuracyMetres?: number;
+}
+
 export class GpsFilter {
     private last: FilteredPosition | null = null;
+    private readonly maxAccuracyMetres: number;
+    private readonly bootstrapMaxAccuracyMetres: number;
+
+    constructor(options?: GpsFilterOptions) {
+        this.maxAccuracyMetres = options?.maxAccuracyMetres ?? MAX_ACCURACY_METRES;
+        this.bootstrapMaxAccuracyMetres = options?.bootstrapMaxAccuracyMetres ?? this.maxAccuracyMetres;
+    }
 
     /**
      * Submit a raw GeolocationPosition. Returns a smoothed FilteredPosition,
@@ -74,8 +86,9 @@ export class GpsFilter {
         // ── Reject stale positions ──────────────────────────────────────────
         if (Date.now() - now > MAX_POSITION_AGE_MS) return null;
 
-        // ── Reject poor-accuracy readings ───────────────────────────────────
-        if (accuracy > MAX_ACCURACY_METRES) return null;
+        // ── Reject poor-accuracy readings (allow configurable A-GPS bootstrap on initial fix) ──
+        const allowedAccuracy = this.last ? this.maxAccuracyMetres : this.bootstrapMaxAccuracyMetres;
+        if (accuracy > allowedAccuracy) return null;
 
         // ── Bootstrap: accept first valid reading ───────────────────────────
         if (!this.last) {
@@ -90,6 +103,11 @@ export class GpsFilter {
             return { ...this.last };
         }
 
+        // Reject degraded readings that are much coarser than an already locked high-precision fix
+        if (this.last.accuracy <= 40 && accuracy > this.last.accuracy * 3 && accuracy > MAX_ACCURACY_METRES) {
+            return null;
+        }
+
         // ── Reject teleportation (implausibly fast movement) ────────────────
         const dist = haversineMetres(this.last.lat, this.last.lng, latitude, longitude);
         const dtSec = Math.max((now - this.last.timestamp) / 1000, 0.1);
@@ -97,25 +115,31 @@ export class GpsFilter {
 
         if (impliedSpeedKmh > MAX_PLAUSIBLE_SPEED_KMH) return null;
 
-        // ── Reject micro-jitter ─────────────────────────────────────────────
-        if (dist < MIN_MOVEMENT_METRES) {
+        // Snap immediately when GPS precision improves markedly (e.g. coarse A-GPS -> satellite lock)
+        const accuracyImproved = this.last.accuracy > 50 && accuracy <= this.last.accuracy * 0.5;
+
+        // ── Reject micro-jitter (unless precision tightened significantly) ────
+        if (dist < MIN_MOVEMENT_METRES && !accuracyImproved) {
             // Update timestamp but keep old coords
-            this.last = { ...this.last, accuracy, timestamp: now };
+            this.last = { ...this.last, accuracy: Math.min(this.last.accuracy, accuracy), timestamp: now };
             return { ...this.last };
         }
 
+        const effectiveAlpha = accuracyImproved ? 0.85 : ALPHA;
+
         // ── Compute heading from movement (more reliable than device heading) ─
-        const computedHeading = bearingDeg(this.last.lat, this.last.lng, latitude, longitude);
+        const computedHeading = dist >= MIN_MOVEMENT_METRES
+            ? bearingDeg(this.last.lat, this.last.lng, latitude, longitude)
+            : this.last.heading;
         const deviceHeading = rawHeading ?? computedHeading;
-        // Blend device heading (if available) with computed movement heading
         const blendedHeading = rawHeading != null
             ? smoothAngle(this.last.heading, deviceHeading, 0.5)
             : computedHeading;
 
         // ── EMA smoothing ───────────────────────────────────────────────────
-        const smoothLat = this.last.lat + ALPHA * (latitude - this.last.lat);
-        const smoothLng = this.last.lng + ALPHA * (longitude - this.last.lng);
-        const smoothHeading = smoothAngle(this.last.heading, blendedHeading, ALPHA);
+        const smoothLat = this.last.lat + effectiveAlpha * (latitude - this.last.lat);
+        const smoothLng = this.last.lng + effectiveAlpha * (longitude - this.last.lng);
+        const smoothHeading = smoothAngle(this.last.heading, blendedHeading, effectiveAlpha);
         const speedKmh = rawSpeed ? rawSpeed * 3.6 : impliedSpeedKmh;
 
         this.last = {

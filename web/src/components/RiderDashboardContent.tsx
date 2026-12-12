@@ -44,6 +44,9 @@ import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useMapProvider } from "@/components/map/MapProvider";
+import type { AutocompletePrediction } from "@/services/map/LocationProvider";
+import { GpsFilter } from "@/lib/gpsFilter";
+import { buildSegmentedRoutes } from "@/lib/routing";
 import { NearbyDriverResult } from "@/lib/geo";
 import ShareModal from "@/components/ShareModal";
 import SavedPlacesModal, { SavedPlaceItem } from "@/components/SavedPlacesModal";
@@ -150,7 +153,14 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
     const [locationStatus, setLocationStatus] = useState<"idle" | "detecting" | "granted" | "denied" | "unavailable" | "timeout">("idle");
     const [locationLoading, setLocationLoading] = useState(false);
     const [locationErrorMessage, setLocationErrorMessage] = useState<string | null>(null);
+    const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
     const [customerPickupGps, setCustomerPickupGps] = useState<{ lat: number; lng: number } | null>(null);
+    const [customerLiveCoords, setCustomerLiveCoords] = useState<{ lat: number; lng: number } | null>(null);
+    const [customerDestGps, setCustomerDestGps] = useState<{ lat: number; lng: number } | null>(null);
+    const [pickupSuggestions, setPickupSuggestions] = useState<AutocompletePrediction[]>([]);
+    const [destSuggestions, setDestSuggestions] = useState<AutocompletePrediction[]>([]);
+    const [showPickupDropdown, setShowPickupDropdown] = useState(false);
+    const [showDestDropdown, setShowDestDropdown] = useState(false);
 
     const [fareEstimate, setFareEstimate] = useState(27.00);
     const [routeData, setRouteData] = useState<{ distance: string, eta: string } | null>({
@@ -248,7 +258,35 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
     }, [activeRide]);
     useEffect(() => { userIdRef.current = user?.id; }, [user?.id]);
 
-    // 1. High-Accuracy Customer GPS Acquisition & Permission Handling
+    // 1. High-Accuracy Customer GPS Acquisition, Live Accuracy Refinement & Reverse Geocoding
+    const customerGpsFilterRef = React.useRef<GpsFilter>(new GpsFilter({
+        maxAccuracyMetres: 150,
+        bootstrapMaxAccuracyMetres: 500,
+    }));
+    const lastReverseAccuracyRef = React.useRef<number>(99999);
+    const manualPickupEditedRef = React.useRef<boolean>(false);
+
+    const resolvePickupLabelFromCoords = useCallback(async (lat: number, lng: number, forceLabel = false) => {
+        try {
+            const label = await locationProvider.reverseGeocode(lat, lng);
+            if (!label || /^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(label.trim())) return;
+            setBookingData((prev) => {
+                const isAutoLabel = forceLabel ||
+                    !manualPickupEditedRef.current ||
+                    !prev.pickup ||
+                    prev.pickup.includes("Current Location") ||
+                    prev.pickup.includes("Detecting") ||
+                    prev.pickup === "2578 Bergen Blvd, Sinkor";
+                if (isAutoLabel) {
+                    return { ...prev, pickup: label };
+                }
+                return prev;
+            });
+        } catch {
+            // Keep existing label on reverse geocode network error
+        }
+    }, [locationProvider]);
+
     const requestCurrentLocation = useCallback((isAuto = false) => {
         if (typeof window === "undefined" || !("geolocation" in navigator)) {
             setLocationStatus("unavailable");
@@ -256,31 +294,41 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
             return;
         }
 
+        if (!isAuto) {
+            manualPickupEditedRef.current = false;
+            setLocationStatus("detecting");
+        }
         setLocationLoading(true);
         setLocationErrorMessage(null);
-        if (!isAuto) setLocationStatus("detecting");
 
         const handleSuccess = (pos: GeolocationPosition) => {
             const coords = {
                 lat: pos.coords.latitude,
                 lng: pos.coords.longitude
             };
+            const acc = Math.round(pos.coords.accuracy || 0);
             setUserCoordinates(coords);
+            setCustomerLiveCoords(coords);
             setCustomerPickupGps(coords);
+            setLocationAccuracy(acc || null);
             setLocationStatus("granted");
             setLocationLoading(false);
             setLocationErrorMessage(null);
+            lastReverseAccuracyRef.current = pos.coords.accuracy || 99999;
 
             setBookingData((prev) => {
                 const isDefaultOrPlaceholder = !prev.pickup ||
                     prev.pickup === "2578 Bergen Blvd, Sinkor" ||
                     prev.pickup.includes("Detecting") ||
+                    !manualPickupEditedRef.current ||
                     isAuto;
                 if (isDefaultOrPlaceholder) {
                     return { ...prev, pickup: "Current Location (GPS Locked)" };
                 }
                 return prev;
             });
+
+            resolvePickupLabelFromCoords(coords.lat, coords.lng, !isAuto);
         };
 
         const finalizeLocationError = (err: GeolocationPositionError) => {
@@ -300,15 +348,14 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
         };
 
         const handleError = (err: GeolocationPositionError) => {
-            // Fallback attempt: if high-accuracy timed out, try standard accuracy
-            if (err.code === err.TIMEOUT && isAuto) {
+            if (err.code === err.TIMEOUT) {
                 navigator.geolocation.getCurrentPosition(
                     handleSuccess,
                     (secondErr) => {
                         setLocationLoading(false);
                         finalizeLocationError(secondErr);
                     },
-                    { enableHighAccuracy: false, timeout: 8000 }
+                    { enableHighAccuracy: false, timeout: 9000, maximumAge: 15000 }
                 );
                 return;
             }
@@ -319,13 +366,87 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
         navigator.geolocation.getCurrentPosition(
             handleSuccess,
             handleError,
-            { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+            { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
         );
-    }, []);
+    }, [resolvePickupLabelFromCoords]);
 
     useEffect(() => {
         requestCurrentLocation(true);
     }, [requestCurrentLocation]);
+
+    // Continuous WhatsApp-style live GPS watcher for customer blue dot & better lock accuracy
+    useEffect(() => {
+        if (typeof window === "undefined" || !("geolocation" in navigator)) return;
+        const activeStatus = activeRide?.status;
+        if (activeStatus === "COMPLETED" || activeStatus === "CANCELLED") return;
+
+        customerGpsFilterRef.current.reset();
+        const watchId = navigator.geolocation.watchPosition(
+            (pos) => {
+                const filtered = customerGpsFilterRef.current.process(pos);
+                if (!filtered) return;
+
+                const coords = { lat: filtered.lat, lng: filtered.lng };
+                setCustomerLiveCoords(coords);
+                setLocationAccuracy(Math.round(filtered.accuracy));
+                setLocationStatus("granted");
+
+                // Pre-trip: refine customer pickup GPS if they haven't typed a different pickup
+                if (!activeRideRef.current && !manualPickupEditedRef.current) {
+                    setUserCoordinates(coords);
+                    setCustomerPickupGps(coords);
+                    if (filtered.accuracy < lastReverseAccuracyRef.current * 0.6) {
+                        lastReverseAccuracyRef.current = filtered.accuracy;
+                        resolvePickupLabelFromCoords(coords.lat, coords.lng, false);
+                    }
+                }
+            },
+            () => {},
+            { enableHighAccuracy: true, timeout: 12000, maximumAge: 2000 }
+        );
+
+        return () => {
+            navigator.geolocation.clearWatch(watchId);
+        };
+    }, [activeRide?.status, resolvePickupLabelFromCoords]);
+
+    // Hybrid OSM + Google Autocomplete for Pickup
+    useEffect(() => {
+        if (!showPickupDropdown) return;
+        const q = bookingData.pickup.trim();
+        if (q.length < 2 || q.toLowerCase().includes("current location") || q.toLowerCase().includes("detecting")) {
+            setPickupSuggestions([]);
+            return;
+        }
+        const timer = setTimeout(async () => {
+            try {
+                const results = await locationProvider.autocomplete(q);
+                setPickupSuggestions(results);
+            } catch {
+                setPickupSuggestions([]);
+            }
+        }, 220);
+        return () => clearTimeout(timer);
+    }, [bookingData.pickup, showPickupDropdown, locationProvider]);
+
+    // Hybrid OSM + Google Autocomplete for Destination
+    useEffect(() => {
+        if (!showDestDropdown) return;
+        const q = bookingData.destination.trim();
+        if (q.length < 2) {
+            setDestSuggestions([]);
+            return;
+        }
+        const timer = setTimeout(async () => {
+            try {
+                const results = await locationProvider.autocomplete(q);
+                setDestSuggestions(results);
+            } catch {
+                setDestSuggestions([]);
+            }
+        }, 220);
+        return () => clearTimeout(timer);
+    }, [bookingData.destination, showDestDropdown, locationProvider]);
 
     // 2. Fetch Nearby Drivers
     const fetchNearbyDrivers = useCallback(async (lat: number, lng: number, radius: number) => {
@@ -517,11 +638,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
 
         connect();
 
-        // ── Continuous live driver tracking backup: poll /api/driver/live every 3.5s if SSE is silent ──
+        // ── Continuous live driver tracking backup: poll /api/driver/live every 2s ──
+        // Always runs regardless of SSE timing because Vercel serverless lambdas don't share in-memory SSE state
         const fallbackInterval = setInterval(() => {
             const rideId = activeRideIdRef.current;
-            if (!rideId) return;
-            if (Date.now() - sseLastEventRef.current < 4000) return; // SSE is currently live
+            if (!rideId || activeRideRef.current?.status === "COMPLETED") return;
 
             fetch(`/api/driver/live?rideId=${rideId}`)
                 .then(r => r.ok ? r.json() : null)
@@ -538,7 +659,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                     });
                 })
                 .catch(() => { });
-        }, 3500);
+        }, 2000);
 
         return () => {
             destroyed = true;
@@ -973,7 +1094,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                 }
             }
 
-            const destCoords = await geocodeAddress(bookingData.destination) || { lat: 6.3000, lng: -10.7900 };
+            const destCoords = customerDestGps || (await geocodeAddress(bookingData.destination)) || { lat: 6.3000, lng: -10.7900 };
 
             const baseSelectedFare = (tierPrices[selectedTier] || 27.00) + (intermediateStops.length * 3.00);
             const finalFare = Math.max(0, baseSelectedFare - (appliedPromo?.discountAmount || 0));
@@ -1201,6 +1322,18 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
             });
         }
 
+        // Customer Live Blue GPS Dot (WhatsApp-style device position)
+        if (customerLiveCoords && activeRide.status !== "IN_PROGRESS") {
+            mapMarkers.push({
+                id: "customer_live_gps",
+                lat: customerLiveCoords.lat,
+                lng: customerLiveCoords.lng,
+                title: "Your Live Device GPS",
+                subtitle: locationAccuracy ? `Accurate to ±${locationAccuracy}m` : "Live device location",
+                type: "MY_LOCATION",
+            });
+        }
+
         // Pickup Marker
         mapMarkers.push({
             id: "pickup",
@@ -1246,11 +1379,33 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
             id: "my_location",
             lat: customerPickupGps ? customerPickupGps.lat : userCoordinates.lat,
             lng: customerPickupGps ? customerPickupGps.lng : userCoordinates.lng,
-            title: "Your Location",
+            title: "Your Pickup Location",
             subtitle: bookingData.pickup,
             type: "PICKUP",
             etaText: closestDriverEta,
         });
+
+        if (customerLiveCoords) {
+            mapMarkers.push({
+                id: "my_live_gps",
+                lat: customerLiveCoords.lat,
+                lng: customerLiveCoords.lng,
+                title: "Your Live Device GPS",
+                subtitle: locationAccuracy ? `Accurate to ±${locationAccuracy}m` : "Live GPS signal",
+                type: "MY_LOCATION",
+            });
+        }
+
+        if (customerDestGps) {
+            mapMarkers.push({
+                id: "preview_dest",
+                lat: customerDestGps.lat,
+                lng: customerDestGps.lng,
+                title: "Destination",
+                subtitle: bookingData.destination,
+                type: "DESTINATION",
+            });
+        }
 
         nearbyDrivers.forEach((driver) => {
             mapMarkers.push({
@@ -1282,58 +1437,49 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
     // Construct Routes
     const mapRoutes: any[] = [];
     if (activeRide) {
-        // Driver approaching pickup route
-        if ((activeRide.status === "ASSIGNED" || activeRide.status === "ACCEPTED" || activeRide.status === "EN_ROUTE") && driverCurrentLat && driverCurrentLng) {
-            mapRoutes.push({
-                id: "driver-to-pickup-route",
-                origin: [driverCurrentLat, driverCurrentLng] as [number, number],
-                destination: [Number(activeRide.originLat) || userCoordinates.lat, Number(activeRide.originLng) || userCoordinates.lng] as [number, number],
-                color: "#059669",
-            });
-        }
+        const pickupPoint: [number, number] = [
+            Number(activeRide.originLat) || userCoordinates.lat,
+            Number(activeRide.originLng) || userCoordinates.lng,
+        ];
+        const destPoint: [number, number] = [
+            Number(activeRide.destLat) || 6.3000,
+            Number(activeRide.destLng) || -10.7900,
+        ];
+        const incompleteStopPoints: [number, number][] = (activeRide.stops && Array.isArray(activeRide.stops))
+            ? activeRide.stops
+                .filter((st: any) => st.lat && st.lng && st.status !== "COMPLETED")
+                .map((st: any) => [Number(st.lat), Number(st.lng)] as [number, number])
+            : [];
 
-        // Live trip navigation when in progress
-        if (activeRide.status === "IN_PROGRESS" && driverCurrentLat && driverCurrentLng) {
-            mapRoutes.push({
-                id: "driver-to-dest-route",
-                origin: [driverCurrentLat, driverCurrentLng] as [number, number],
-                destination: [Number(activeRide.destLat) || 6.3000, Number(activeRide.destLng) || -10.7900] as [number, number],
-                color: "#2563eb",
-            });
-        }
-
-        // Trip base route (including intermediate stops if present)
-        if (activeRide.stops && Array.isArray(activeRide.stops) && activeRide.stops.length > 0) {
-            let lastPoint: [number, number] = [
-                Number(activeRide.originLat) || userCoordinates.lat,
-                Number(activeRide.originLng) || userCoordinates.lng
-            ];
-            activeRide.stops.forEach((st: any, idx: number) => {
-                if (st.lat && st.lng) {
-                    const stopPoint: [number, number] = [Number(st.lat), Number(st.lng)];
-                    mapRoutes.push({
-                        id: `leg-to-stop-${idx + 1}`,
-                        origin: lastPoint,
-                        destination: stopPoint,
-                        color: "#f59e0b",
-                    });
-                    lastPoint = stopPoint;
-                }
-            });
-            mapRoutes.push({
-                id: "leg-from-stops-to-dest",
-                origin: lastPoint,
-                destination: [Number(activeRide.destLat) || 6.3000, Number(activeRide.destLng) || -10.7900] as [number, number],
-                color: "#0f172a",
-            });
+        if (activeRide.status === "IN_PROGRESS") {
+            // Once trip has started: live driver position -> remaining stops -> drop-off destination
+            const liveStart: [number, number] = (driverCurrentLat && driverCurrentLng)
+                ? [driverCurrentLat, driverCurrentLng]
+                : pickupPoint;
+            mapRoutes.push(...buildSegmentedRoutes("driver-to-dest-live", liveStart, incompleteStopPoints, destPoint, "#2563eb"));
         } else {
-            mapRoutes.push({
-                id: "active-trip-route",
-                origin: [Number(activeRide.originLat) || userCoordinates.lat, Number(activeRide.originLng) || userCoordinates.lng] as [number, number],
-                destination: [Number(activeRide.destLat) || 6.3000, Number(activeRide.destLng) || -10.7900] as [number, number],
-                color: "#0f172a",
-            });
+            // Waiting for pickup / driver en-route: live driver -> customer pickup
+            if (["ASSIGNED", "ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(activeRide.status) && driverCurrentLat && driverCurrentLng) {
+                mapRoutes.push({
+                    id: "driver-to-pickup-route",
+                    origin: [driverCurrentLat, driverCurrentLng] as [number, number],
+                    destination: pickupPoint,
+                    color: "#059669",
+                });
+            }
+
+            // Preview planned route from pickup to drop-off destination (dashed while waiting for pickup)
+            mapRoutes.push(...buildSegmentedRoutes("planned-trip-preview", pickupPoint, incompleteStopPoints, destPoint, "#64748b", true));
         }
+    } else if (customerDestGps) {
+        const originPoint: [number, number] = [
+            customerPickupGps ? customerPickupGps.lat : userCoordinates.lat,
+            customerPickupGps ? customerPickupGps.lng : userCoordinates.lng,
+        ];
+        const previewWaypoints = intermediateStops
+            .filter((st) => st.lat && st.lng)
+            .map((st) => [Number(st.lat), Number(st.lng)] as [number, number]);
+        mapRoutes.push(...buildSegmentedRoutes("booking-preview-route", originPoint, previewWaypoints, [customerDestGps.lat, customerDestGps.lng], "#0f172a"));
     }
 
     return (
@@ -2014,48 +2160,87 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                             {/* Route Input Box (Pickup, Intermediate Multi-Stops & Destination) */}
                             <div className="bg-slate-50/90 rounded-2xl p-4 border border-slate-100 space-y-3">
                                 {/* Pickup */}
-                                <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                                        <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${customerPickupGps ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-800"}`}>
-                                            <MapPin size={14} />
+                                <div className="relative">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                                            <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${customerPickupGps ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-800"}`}>
+                                                <MapPin size={14} />
+                                            </div>
+                                            <input
+                                                type="text"
+                                                value={bookingData.pickup}
+                                                onFocus={() => setShowPickupDropdown(true)}
+                                                onBlur={() => setTimeout(() => setShowPickupDropdown(false), 180)}
+                                                onChange={(e) => {
+                                                    manualPickupEditedRef.current = true;
+                                                    setBookingData({ ...bookingData, pickup: e.target.value });
+                                                    setShowPickupDropdown(true);
+                                                    if (!e.target.value.toLowerCase().includes("current") && !e.target.value.toLowerCase().includes("location")) {
+                                                        setCustomerPickupGps(null);
+                                                    }
+                                                }}
+                                                placeholder="Enter pickup location or tap Locate Me"
+                                                className="flex-1 bg-transparent font-bold text-sm text-slate-900 outline-none placeholder:text-slate-400"
+                                            />
                                         </div>
-                                        <input
-                                            type="text"
-                                            value={bookingData.pickup}
-                                            onChange={(e) => {
-                                                setBookingData({ ...bookingData, pickup: e.target.value });
-                                                if (!e.target.value.toLowerCase().includes("current") && !e.target.value.toLowerCase().includes("location")) {
-                                                    setCustomerPickupGps(null);
-                                                }
-                                            }}
-                                            placeholder="Enter pickup location or tap Locate Me"
-                                            className="flex-1 bg-transparent font-bold text-sm text-slate-900 outline-none placeholder:text-slate-400"
-                                        />
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={() => requestCurrentLocation(false)}
+                                                className={`text-[10px] font-bold px-2 py-1 rounded-md border shadow-xs flex items-center gap-1 transition-all cursor-pointer ${customerPickupGps
+                                                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                                                        : "bg-white text-slate-700 hover:text-slate-900 border-slate-200"
+                                                    }`}
+                                                title="Detect and lock current device GPS location"
+                                            >
+                                                <LocateFixed size={12} className={locationLoading ? "animate-spin text-amber-500" : customerPickupGps ? "text-emerald-600" : "text-slate-500"} />
+                                                <span>{customerPickupGps ? (locationAccuracy ? `±${locationAccuracy}m` : "GPS Set") : "Locate Me"}</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setSavedPlacesTarget("pickup");
+                                                    setIsSavedPlacesModalOpen(true);
+                                                }}
+                                                className="text-[10px] font-bold text-slate-500 hover:text-slate-900 bg-white px-2 py-1 rounded-md border border-slate-200 shadow-xs cursor-pointer shrink-0"
+                                            >
+                                                Saved
+                                            </button>
+                                        </div>
                                     </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                        <button
-                                            type="button"
-                                            onClick={() => requestCurrentLocation(false)}
-                                            className={`text-[10px] font-bold px-2 py-1 rounded-md border shadow-xs flex items-center gap-1 transition-all cursor-pointer ${customerPickupGps
-                                                    ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                                                    : "bg-white text-slate-700 hover:text-slate-900 border-slate-200"
-                                                }`}
-                                            title="Detect and lock current device GPS location"
-                                        >
-                                            <LocateFixed size={12} className={locationLoading ? "animate-spin text-amber-500" : customerPickupGps ? "text-emerald-600" : "text-slate-500"} />
-                                            <span>{customerPickupGps ? "GPS Set" : "Locate Me"}</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setSavedPlacesTarget("pickup");
-                                                setIsSavedPlacesModalOpen(true);
-                                            }}
-                                            className="text-[10px] font-bold text-slate-500 hover:text-slate-900 bg-white px-2 py-1 rounded-md border border-slate-200 shadow-xs cursor-pointer shrink-0"
-                                        >
-                                            Saved
-                                        </button>
-                                    </div>
+                                    {showPickupDropdown && pickupSuggestions.length > 0 && (
+                                        <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden max-h-52 overflow-y-auto">
+                                            {pickupSuggestions.map((s) => (
+                                                <button
+                                                    key={s.placeId}
+                                                    type="button"
+                                                    onMouseDown={async (e) => {
+                                                        e.preventDefault();
+                                                        manualPickupEditedRef.current = true;
+                                                        setBookingData((prev) => ({ ...prev, pickup: s.description }));
+                                                        setShowPickupDropdown(false);
+                                                        if (s.lat !== undefined && s.lng !== undefined) {
+                                                            const c = { lat: s.lat, lng: s.lng };
+                                                            setCustomerPickupGps(c);
+                                                            setUserCoordinates(c);
+                                                        } else {
+                                                            const c = await geocodeAddress(s.description);
+                                                            if (c) {
+                                                                setCustomerPickupGps(c);
+                                                                setUserCoordinates(c);
+                                                            }
+                                                        }
+                                                    }}
+                                                    className="w-full px-3 py-2 text-left hover:bg-slate-50 border-b border-slate-100 last:border-b-0 flex items-center justify-between gap-2 text-xs"
+                                                >
+                                                    <span className="font-semibold text-slate-800 truncate">{s.description}</span>
+                                                    {s.source && (
+                                                        <span className="shrink-0 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">{s.source}</span>
+                                                    )}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Intermediate Multi-Stops */}
@@ -2090,31 +2275,66 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                 <div className="ml-3 border-l-2 border-dashed border-slate-300 h-3" />
 
                                 {/* Destination */}
-                                <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                                        <div className="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
-                                            <Navigation size={12} className="transform rotate-45" />
+                                <div className="relative">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                                            <div className="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center shrink-0">
+                                                <Navigation size={12} className="transform rotate-45" />
+                                            </div>
+                                            <input
+                                                type="text"
+                                                value={bookingData.destination}
+                                                onFocus={() => setShowDestDropdown(true)}
+                                                onBlur={() => setTimeout(() => setShowDestDropdown(false), 180)}
+                                                onChange={(e) => {
+                                                    setBookingData({ ...bookingData, destination: e.target.value });
+                                                    setCustomerDestGps(null);
+                                                    setShowDestDropdown(true);
+                                                }}
+                                                placeholder="Enter destination"
+                                                className="flex-1 bg-transparent font-bold text-sm text-slate-900 outline-none placeholder:text-slate-400"
+                                            />
                                         </div>
-                                        <input
-                                            type="text"
-                                            value={bookingData.destination}
-                                            onChange={(e) => setBookingData({ ...bookingData, destination: e.target.value })}
-                                            placeholder="Enter destination"
-                                            className="flex-1 bg-transparent font-bold text-sm text-slate-900 outline-none placeholder:text-slate-400"
-                                        />
-                                    </div>
 
-                                    <div className="flex items-center gap-2 shrink-0">
-                                        <span className="text-xs font-bold text-slate-500">{routeData?.eta || "19 min"}</span>
-                                        <button
-                                            type="button"
-                                            onClick={handleAddIntermediateStop}
-                                            className="px-2.5 py-1 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-900 flex items-center gap-1 font-black text-xs"
-                                            title="Add intermediate destination or stop"
-                                        >
-                                            <Plus size={12} /> Add Stop
-                                        </button>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                            <span className="text-xs font-bold text-slate-500">{routeData?.eta || "19 min"}</span>
+                                            <button
+                                                type="button"
+                                                onClick={handleAddIntermediateStop}
+                                                className="px-2.5 py-1 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-900 flex items-center gap-1 font-black text-xs"
+                                                title="Add intermediate destination or stop"
+                                            >
+                                                <Plus size={12} /> Add Stop
+                                            </button>
+                                        </div>
                                     </div>
+                                    {showDestDropdown && destSuggestions.length > 0 && (
+                                        <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden max-h-52 overflow-y-auto">
+                                            {destSuggestions.map((s) => (
+                                                <button
+                                                    key={s.placeId}
+                                                    type="button"
+                                                    onMouseDown={async (e) => {
+                                                        e.preventDefault();
+                                                        setBookingData((prev) => ({ ...prev, destination: s.description }));
+                                                        setShowDestDropdown(false);
+                                                        if (s.lat !== undefined && s.lng !== undefined) {
+                                                            setCustomerDestGps({ lat: s.lat, lng: s.lng });
+                                                        } else {
+                                                            const c = await geocodeAddress(s.description);
+                                                            if (c) setCustomerDestGps(c);
+                                                        }
+                                                    }}
+                                                    className="w-full px-3 py-2 text-left hover:bg-slate-50 border-b border-slate-100 last:border-b-0 flex items-center justify-between gap-2 text-xs"
+                                                >
+                                                    <span className="font-semibold text-slate-800 truncate">{s.description}</span>
+                                                    {s.source && (
+                                                        <span className="shrink-0 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">{s.source}</span>
+                                                    )}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 

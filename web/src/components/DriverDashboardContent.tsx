@@ -44,6 +44,7 @@ import {
 import { formatDual } from "@/utils/currency";
 import type { MapMarker } from "@/components/MapComponent";
 import { GpsFilter } from "@/lib/gpsFilter";
+import { buildSegmentedRoutes } from "@/lib/routing";
 
 const MOTIVATIONAL_MESSAGES = [
     "Every Ride Counts. Every Customer Matters.",
@@ -104,8 +105,13 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
     }, [myCoords]);
 
     const [gpsBroadcasting, setGpsBroadcasting] = useState(false);
+    const [driverHeading, setDriverHeading] = useState<number>(0);
+    const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
     const gpsWatchIdRef = useRef<number | null>(null);
-    const gpsFilterRef = useRef<GpsFilter>(new GpsFilter());
+    const gpsFilterRef = useRef<GpsFilter>(new GpsFilter({
+        maxAccuracyMetres: 150,
+        bootstrapMaxAccuracyMetres: 500,
+    }));
     const lastBroadcastRef = useRef<number>(0);
     const [completingTrip, setCompletingTrip] = useState(false);
     const [incomingOffer, setIncomingOffer] = useState<{
@@ -1664,9 +1670,11 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                         const filtered = gpsFilterRef.current.process(pos);
                         if (filtered) {
                             setMyCoords({ lat: filtered.lat, lng: filtered.lng });
+                            setDriverHeading(filtered.heading);
+                            setGpsAccuracy(Math.round(filtered.accuracy));
                             broadcastLocation(filtered.lat, filtered.lng, filtered.speed, filtered.heading);
                         }
-                    }, () => { }, { enableHighAccuracy: true });
+                    }, () => { }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
                 }
             } catch { }
         } else {
@@ -1687,31 +1695,47 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         gpsFilterRef.current.reset();
         setGpsBroadcasting(true);
 
-        // Throttle broadcast: 3s during active ride, 10s when idle
-        const getBroadcastIntervalMs = () => (activeRideRef.current ? 3000 : 10000);
+        // Throttle broadcast: 2s during active ride for WhatsApp-like live motion, 8s when idle
+        const getBroadcastIntervalMs = () => (activeRideRef.current ? 2000 : 8000);
+
+        const applyFix = (pos: GeolocationPosition, forceBroadcast = false) => {
+            const filtered = gpsFilterRef.current.process(pos);
+            if (!filtered) return;
+
+            setMyCoords({ lat: filtered.lat, lng: filtered.lng });
+            setDriverHeading(filtered.heading);
+            setGpsAccuracy(Math.round(filtered.accuracy));
+
+            const now = Date.now();
+            if (!forceBroadcast && now - lastBroadcastRef.current < getBroadcastIntervalMs()) return;
+            lastBroadcastRef.current = now;
+
+            broadcastLocation(filtered.lat, filtered.lng, filtered.speed, filtered.heading);
+        };
+
+        // Immediate bootstrap position (coarse or fine) so live location appears within 1-2s
+        navigator.geolocation.getCurrentPosition(
+            (pos) => applyFix(pos, true),
+            () => {
+                // Network/Wi-Fi fallback if high-accuracy cold start times out
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => applyFix(pos, true),
+                    () => {},
+                    { enableHighAccuracy: false, timeout: 10000, maximumAge: 15000 }
+                );
+            },
+            { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+        );
 
         const watchId = navigator.geolocation.watchPosition(
-            (pos) => {
-                // Apply GPS filter — rejects inaccurate / implausible readings
-                const filtered = gpsFilterRef.current.process(pos);
-                if (!filtered) return;
-
-                setMyCoords({ lat: filtered.lat, lng: filtered.lng });
-
-                // Throttle broadcasts so we don't hammer the server
-                const now = Date.now();
-                if (now - lastBroadcastRef.current < getBroadcastIntervalMs()) return;
-                lastBroadcastRef.current = now;
-
-                broadcastLocation(filtered.lat, filtered.lng, filtered.speed, filtered.heading);
-            },
+            (pos) => applyFix(pos, false),
             (err) => {
                 console.warn("Driver GPS watchPosition error:", err.message);
             },
             {
                 enableHighAccuracy: true,
-                timeout: 10000,
-                maximumAge: 2000,  // allow cached position up to 2s old for smooth updates
+                timeout: 12000,
+                maximumAge: 1500,
             }
         );
 
@@ -2151,7 +2175,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                 </span>
                                 {gpsBroadcasting && (
                                     <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                                        <Wifi size={9} /> Broadcasting GPS
+                                        <Wifi size={9} /> Broadcasting GPS{gpsAccuracy !== null ? ` (±${gpsAccuracy}m)` : ""}
                                     </span>
                                 )}
                             </div>
@@ -2240,6 +2264,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                         subtitle: isOnline ? "Active on duty" : "Offline",
                                         type: "ASSIGNED_DRIVER" as const,
                                         vehicleType: "Car",
+                                        heading: driverHeading,
                                     },
                                     // Step 1 & 2: Show customer pickup location ONLY
                                     ...(activeRide?.originLat && activeRide?.originLng ? [{
@@ -2280,18 +2305,21 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                 ]}
                                 routes={
                                     activeRide?.status === "IN_PROGRESS" && activeRide?.destLat && activeRide?.destLng
-                                        ? [{
-                                            id: "to-dest",
-                                            origin: [myCoords.lat, myCoords.lng] as [number, number],
-                                            destination: [Number(activeRide.destLat), Number(activeRide.destLng)] as [number, number],
-                                            color: "#2563eb",
-                                        }]
+                                        ? buildSegmentedRoutes(
+                                            "to-dest",
+                                            [myCoords.lat, myCoords.lng],
+                                            (activeRide.stops || [])
+                                                .filter((st: any) => st.lat && st.lng && st.status !== "COMPLETED")
+                                                .map((st: any) => [Number(st.lat), Number(st.lng)] as [number, number]),
+                                            [Number(activeRide.destLat), Number(activeRide.destLng)],
+                                            "#2563eb"
+                                        )
                                         : activeRide && activeRide.status !== "IN_PROGRESS" && activeRide?.originLat && activeRide?.originLng
                                             ? [{
                                                 id: "to-pickup",
                                                 origin: [myCoords.lat, myCoords.lng] as [number, number],
                                                 destination: [Number(activeRide.originLat), Number(activeRide.originLng)] as [number, number],
-                                                color: "#0f172a",
+                                                color: "#059669",
                                             }]
                                             : []
                                 }

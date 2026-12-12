@@ -1,6 +1,9 @@
 export interface AutocompletePrediction {
     description: string;
     placeId: string;
+    lat?: number;
+    lng?: number;
+    source?: "Google" | "OSM" | "Mapbox" | "Liberia";
 }
 
 export interface Coordinates {

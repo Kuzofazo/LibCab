@@ -94,7 +94,7 @@ export default function SharedTripLivePage() {
 
     useEffect(() => {
         fetchSharedTrip();
-        const interval = setInterval(fetchSharedTrip, 6000);
+        const interval = setInterval(fetchSharedTrip, 2500);
         return () => clearInterval(interval);
     }, [token]);
 
@@ -225,6 +225,37 @@ export default function SharedTripLivePage() {
         type: "DESTINATION"
     });
 
+    const mapRoutes: any[] = [];
+    const pickupPt: [number, number] = [Number(trip.originLat) || 6.3156, Number(trip.originLng) || -10.8074];
+    const destPt: [number, number] = [Number(trip.destLat) || 6.3000, Number(trip.destLng) || -10.7900];
+    if (trip.status === "IN_PROGRESS") {
+        const startPt: [number, number] = (trip.driver?.currentLat && trip.driver?.currentLng)
+            ? [Number(trip.driver.currentLat), Number(trip.driver.currentLng)]
+            : pickupPt;
+        mapRoutes.push({
+            id: "shared-in-progress",
+            origin: startPt,
+            destination: destPt,
+            color: "#2563eb",
+        });
+    } else {
+        if (trip.driver?.currentLat && trip.driver?.currentLng && ["ASSIGNED", "ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(trip.status)) {
+            mapRoutes.push({
+                id: "shared-driver-to-pickup",
+                origin: [Number(trip.driver.currentLat), Number(trip.driver.currentLng)] as [number, number],
+                destination: pickupPt,
+                color: "#10b981",
+            });
+        }
+        mapRoutes.push({
+            id: "shared-planned-route",
+            origin: pickupPt,
+            destination: destPt,
+            color: "#64748b",
+            dashed: true,
+        });
+    }
+
     return (
         <div className="min-h-screen bg-slate-950 text-white flex flex-col font-sans">
             {/* Top Navigation */}
@@ -266,6 +297,7 @@ export default function SharedTripLivePage() {
                             center={[trip.originLat || 6.3156, trip.originLng || -10.8074]}
                             zoom={13}
                             markers={mapMarkers}
+                            routes={mapRoutes}
                         />
 
                         {/* Status Overlay */}

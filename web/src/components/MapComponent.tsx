@@ -60,6 +60,7 @@ export interface MapRoute {
     destination: [number, number];
     color: string;
     dashArray?: string;
+    dashed?: boolean;
     geojson?: {
         type: "Feature";
         geometry: {
@@ -340,11 +341,53 @@ class MapErrorBoundary extends React.Component<
     }
 }
 
-// ─── Main MapComponent — Engine Router ─────────────────────────────────────
+// ─── Main MapComponent — Dual OpenStreetMap + Google Maps Router ─────────────
+
+type PreferredEngine = "OSM" | "GOOGLE";
+const ENGINE_STORAGE_KEY = "africab_map_engine";
 
 export default function MapComponent(props: MapProps) {
     const GOOGLE_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
     const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN;
+
+    const [selectedEngine, setSelectedEngine] = useState<PreferredEngine>("OSM");
+    const [googleFailed, setGoogleFailed] = useState(false);
+
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem(ENGINE_STORAGE_KEY);
+            if (saved === "GOOGLE" && GOOGLE_KEY) {
+                setSelectedEngine("GOOGLE");
+            } else {
+                setSelectedEngine("OSM");
+            }
+        } catch {}
+    }, [GOOGLE_KEY]);
+
+    // Auto-failover to OpenStreetMap if Google Maps reports an auth/quota error at runtime
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const win = window as unknown as { gm_authFailure?: () => void };
+        const prevHandler = win.gm_authFailure;
+        win.gm_authFailure = () => {
+            setGoogleFailed(true);
+            setSelectedEngine("OSM");
+            if (typeof prevHandler === "function") prevHandler();
+        };
+        return () => {
+            win.gm_authFailure = prevHandler;
+        };
+    }, []);
+
+    const handleSwitchEngine = (next: PreferredEngine) => {
+        setSelectedEngine(next);
+        try {
+            localStorage.setItem(ENGINE_STORAGE_KEY, next);
+        } catch {}
+    };
+
+    const showGoogleOption = Boolean(GOOGLE_KEY) && !googleFailed;
+    const useGoogle = selectedEngine === "GOOGLE" && showGoogleOption;
 
     const fallbackLeaflet = (
         <Suspense fallback={<div className="h-full w-full bg-slate-100 animate-pulse rounded-3xl" />}>
@@ -352,26 +395,68 @@ export default function MapComponent(props: MapProps) {
         </Suspense>
     );
 
-    // Engine 1: Google Maps with automatic resilient fallback
-    if (GOOGLE_KEY) {
+    const engineSwitcherPill = (
+        <div className="absolute bottom-3 left-3 z-20 inline-flex items-center gap-0.5 bg-white/95 backdrop-blur-md p-1 rounded-full shadow-lg border border-slate-200/90">
+            <button
+                type="button"
+                onClick={() => handleSwitchEngine("OSM")}
+                className={cn(
+                    "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer",
+                    !useGoogle
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                )}
+                title="OpenStreetMap High-Detail Liberia Streets + OSRM Live Routing"
+            >
+                OpenStreetMap
+            </button>
+            {showGoogleOption && (
+                <button
+                    type="button"
+                    onClick={() => handleSwitchEngine("GOOGLE")}
+                    className={cn(
+                        "px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer",
+                        useGoogle
+                            ? "bg-blue-600 text-white shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                    )}
+                    title="Google Maps View"
+                >
+                    Google Map
+                </button>
+            )}
+        </div>
+    );
+
+    if (useGoogle) {
         return (
-            <MapErrorBoundary fallback={fallbackLeaflet}>
-                <Suspense fallback={<div className="h-full w-full bg-slate-100 animate-pulse rounded-3xl" />}>
-                    <GoogleMapEngine {...props} />
-                </Suspense>
-            </MapErrorBoundary>
+            <div className={cn("relative h-full w-full", props.className)}>
+                <MapErrorBoundary fallback={fallbackLeaflet}>
+                    <Suspense fallback={<div className="h-full w-full bg-slate-100 animate-pulse rounded-3xl" />}>
+                        <GoogleMapEngine {...props} className="h-full w-full" />
+                    </Suspense>
+                </MapErrorBoundary>
+                {engineSwitcherPill}
+            </div>
         );
     }
 
-    // Engine 2: Mapbox (great quality, generous free tier)
-    if (MAPBOX_TOKEN) {
+    if (MAPBOX_TOKEN && selectedEngine !== "OSM") {
         return (
-            <MapErrorBoundary fallback={fallbackLeaflet}>
-                <MapboxEngine {...props} />
-            </MapErrorBoundary>
+            <div className={cn("relative h-full w-full", props.className)}>
+                <MapErrorBoundary fallback={fallbackLeaflet}>
+                    <MapboxEngine {...props} className="h-full w-full" />
+                </MapErrorBoundary>
+                {engineSwitcherPill}
+            </div>
         );
     }
 
-    // Engine 3: Leaflet / OpenStreetMap (free, no key, always works)
-    return fallbackLeaflet;
+    // Default / OpenStreetMap + OSRM Live Engine (full Liberia road accuracy + Google Places/Geocoding hybrid)
+    return (
+        <div className={cn("relative h-full w-full", props.className)}>
+            {fallbackLeaflet}
+            {engineSwitcherPill}
+        </div>
+    );
 }
