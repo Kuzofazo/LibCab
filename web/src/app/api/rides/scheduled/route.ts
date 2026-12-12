@@ -91,6 +91,11 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: "Pickup, destination, and scheduled time are required." }, { status: 400 });
         }
 
+        const rawPm = typeof paymentMethod === "string" ? paymentMethod.trim().toUpperCase() : "";
+        if (["ORANGE", "CARD", "STRIPE", "VISA", "MASTERCARD", "DEBIT", "CREDIT"].some(p => rawPm.includes(p))) {
+            return NextResponse.json({ error: "Only Mobile Money and Cash payments are supported on this platform." }, { status: 400 });
+        }
+
         const scheduledDate = new Date(scheduledFor);
         if (isNaN(scheduledDate.getTime())) {
             return NextResponse.json({ error: "Invalid scheduled date/time format." }, { status: 400 });
@@ -118,7 +123,7 @@ export async function POST(req: Request) {
                 destLng: destLng || -10.7900,
                 vehicleType: vehicleType || "Car",
                 rideCategory: rideCategory || "Regular",
-                paymentMethod: paymentMethod || "MOMO",
+                paymentMethod: rawPm === "CASH" ? "CASH" : "MOMO",
                 customerPaymentPhone: customerPaymentPhone || undefined,
                 fare: fare !== undefined ? parseFloat(fare) : undefined,
                 status: "SCHEDULED",

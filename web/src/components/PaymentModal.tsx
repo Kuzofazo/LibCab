@@ -41,15 +41,14 @@ export default function PaymentModal({
         ? overrideFare 
         : (isCancellation ? (ride?.cancellationFare || 15.00) : (ride?.fare || 25.00));
 
-    const [selectedMethod, setSelectedMethod] = useState<"MOMO" | "ORANGE" | "CASH">("MOMO");
+    const [selectedMethod, setSelectedMethod] = useState<"MOMO" | "CASH">("MOMO");
     const [phone, setPhone] = useState(ride?.customerPaymentPhone || ride?.rider?.phone || "+231 88 ");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState(false);
 
     useEffect(() => {
-        if (ride?.paymentMethod === "ORANGE") setSelectedMethod("ORANGE");
-        else if (ride?.paymentMethod === "CASH") setSelectedMethod("CASH");
+        if (ride?.paymentMethod === "CASH") setSelectedMethod("CASH");
         else setSelectedMethod("MOMO");
 
         if (ride?.customerPaymentPhone) {
@@ -61,8 +60,8 @@ export default function PaymentModal({
 
     const handleConfirmPayment = async () => {
         setError(null);
-        if ((selectedMethod === "MOMO" || selectedMethod === "ORANGE") && (!phone || phone.trim().length < 8)) {
-            setError("Please enter a valid mobile money phone number (e.g. +231 88/77 ...)");
+        if (selectedMethod === "MOMO" && (!phone || phone.trim().length < 8)) {
+            setError("Please enter a valid mobile money phone number (e.g. +231 88 ...)");
             return;
         }
 
@@ -182,13 +181,13 @@ export default function PaymentModal({
                             <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5 block">
                                 Supported Payment Methods
                             </label>
-                            <div className="grid grid-cols-3 gap-2.5">
-                                {/* MTN MoMo */}
+                            <div className="grid grid-cols-2 gap-3">
+                                {/* Mobile Money */}
                                 <button
                                     type="button"
                                     onClick={() => setSelectedMethod("MOMO")}
                                     className={cn(
-                                        "p-3 rounded-2xl border-2 flex flex-col items-center justify-center text-center transition-all relative",
+                                        "p-3.5 rounded-2xl border-2 flex flex-col items-center justify-center text-center transition-all relative",
                                         selectedMethod === "MOMO"
                                             ? "border-amber-500 bg-amber-50/50 shadow-sm"
                                             : "border-slate-200 hover:border-slate-300 bg-white"
@@ -197,31 +196,10 @@ export default function PaymentModal({
                                     <div className="w-8 h-8 rounded-full bg-amber-400/20 text-amber-600 flex items-center justify-center font-black text-xs mb-1.5">
                                         MoMo
                                     </div>
-                                    <span className="text-xs font-bold text-slate-800">MTN MoMo</span>
-                                    <span className="text-[10px] text-slate-400">Mobile Money</span>
+                                    <span className="text-xs font-bold text-slate-800">Mobile Money</span>
+                                    <span className="text-[10px] text-slate-400">MTN MoMo</span>
                                     {selectedMethod === "MOMO" && (
                                         <div className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500" />
-                                    )}
-                                </button>
-
-                                {/* Orange Money */}
-                                <button
-                                    type="button"
-                                    onClick={() => setSelectedMethod("ORANGE")}
-                                    className={cn(
-                                        "p-3 rounded-2xl border-2 flex flex-col items-center justify-center text-center transition-all relative",
-                                        selectedMethod === "ORANGE"
-                                            ? "border-orange-500 bg-orange-50/50 shadow-sm"
-                                            : "border-slate-200 hover:border-slate-300 bg-white"
-                                    )}
-                                >
-                                    <div className="w-8 h-8 rounded-full bg-orange-500/20 text-orange-600 flex items-center justify-center font-black text-xs mb-1.5">
-                                        OM
-                                    </div>
-                                    <span className="text-xs font-bold text-slate-800">Orange</span>
-                                    <span className="text-[10px] text-slate-400">Mobile Money</span>
-                                    {selectedMethod === "ORANGE" && (
-                                        <div className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-orange-500" />
                                     )}
                                 </button>
 
@@ -230,7 +208,7 @@ export default function PaymentModal({
                                     type="button"
                                     onClick={() => setSelectedMethod("CASH")}
                                     className={cn(
-                                        "p-3 rounded-2xl border-2 flex flex-col items-center justify-center text-center transition-all relative",
+                                        "p-3.5 rounded-2xl border-2 flex flex-col items-center justify-center text-center transition-all relative",
                                         selectedMethod === "CASH"
                                             ? "border-emerald-500 bg-emerald-50/50 shadow-sm"
                                             : "border-slate-200 hover:border-slate-300 bg-white"
@@ -249,10 +227,10 @@ export default function PaymentModal({
                         </div>
 
                         {/* Phone Number Input for Mobile Money */}
-                        {(selectedMethod === "MOMO" || selectedMethod === "ORANGE") && (
+                        {selectedMethod === "MOMO" && (
                             <div>
                                 <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 block">
-                                    {selectedMethod === "MOMO" ? "MTN Mobile Money Phone" : "Orange Money Phone"}
+                                    Mobile Money Phone (MTN MoMo)
                                 </label>
                                 <div className="relative">
                                     <Smartphone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />

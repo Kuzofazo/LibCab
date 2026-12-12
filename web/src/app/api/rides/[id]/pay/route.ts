@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { verifyJWT } from "@/lib/auth";
 import { rideStreamManager } from "@/lib/sse";
 import { memoryCache } from "@/lib/cache";
+import { isDisallowedPaymentMethod, normalizePaymentMethod } from "@/lib/payments";
 import crypto from "crypto";
 
 export async function POST(
@@ -27,6 +28,15 @@ export async function POST(
             amount,
             isCancellation = false,
         } = body;
+
+        if (isDisallowedPaymentMethod(paymentMethod)) {
+            return NextResponse.json(
+                { error: "Only Mobile Money (MTN MoMo) and Cash payments are supported on this platform." },
+                { status: 400 }
+            );
+        }
+
+        const cleanPaymentMethod = normalizePaymentMethod(paymentMethod);
 
         const ride = await prisma.ride.findUnique({
             where: { id: rideId },
@@ -53,10 +63,7 @@ export async function POST(
 
         // Create PaymentTransaction
         const txnRef = `TXN-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-        const providerName = 
-            paymentMethod === "ORANGE" ? "ORANGE" :
-            paymentMethod === "CASH" ? "CASH" :
-            paymentMethod === "CARD" ? "CARD" : "MTN";
+        const providerName = cleanPaymentMethod === "CASH" ? "CASH" : "MTN";
 
         let transaction = null;
         try {
@@ -80,7 +87,7 @@ export async function POST(
             data: {
                 status: targetStatus,
                 paymentStatus: "PAID",
-                paymentMethod: paymentMethod,
+                paymentMethod: cleanPaymentMethod,
                 customerPaymentPhone: paymentPhone || ride.customerPaymentPhone || ride.rider?.phone || undefined,
                 completedAt: !isCancellation ? (ride.completedAt || new Date()) : ride.completedAt,
                 paymentConfirmedAt: new Date(),

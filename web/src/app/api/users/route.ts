@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import bcrypt from "bcryptjs";
 import { verifyJWT } from "@/lib/auth";
+import { isDisallowedPaymentMethod, normalizePreferredPaymentMethod } from "@/lib/payments";
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -96,6 +97,10 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: "Email address and password are required." }, { status: 400, headers: NO_CACHE_HEADERS });
         }
 
+        if (isDisallowedPaymentMethod(preferredPaymentMethod)) {
+            return NextResponse.json({ error: "Only Mobile Money and Cash are supported as preferred payment methods." }, { status: 400, headers: NO_CACHE_HEADERS });
+        }
+
         const cleanEmail = email.trim().toLowerCase();
         const cleanPhone = phone && typeof phone === "string" && phone.trim() !== "" ? phone.trim() : null;
         const cleanName = name && typeof name === "string" ? name.trim() : null;
@@ -127,7 +132,7 @@ export async function POST(req: Request) {
                 password: hashedPassword,
                 phone: cleanPhone,
                 role: role || "RIDER",
-                preferredPaymentMethod: preferredPaymentMethod || "MOBILE_MONEY",
+                preferredPaymentMethod: normalizePreferredPaymentMethod(preferredPaymentMethod),
                 isActive: isActive ?? true,
                 forcePasswordChange: true,
                 driverProfile: role === "DRIVER" ? {

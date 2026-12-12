@@ -233,7 +233,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
     const [walletLoading, setWalletLoading] = useState(false);
     const [showWalletTab, setShowWalletTab] = useState(false);
     const [fundingAmount, setFundingAmount] = useState("");
-    const [fundingProvider, setFundingProvider] = useState<"MTN" | "ORANGE">("MTN");
+    const [fundingProvider, setFundingProvider] = useState<"MTN">("MTN");
     const [fundingPhone, setFundingPhone] = useState("");
     const [fundingLoading, setFundingLoading] = useState(false);
     const [fundingResult, setFundingResult] = useState<{ success: boolean; message: string } | null>(null);
@@ -2060,7 +2060,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                         <span className="text-[9px] bg-amber-500/20 text-amber-400 font-black px-2 py-0.5 rounded-full uppercase tracking-wider">Sandbox Mode</span>
                                     </div>
                                     <p className="text-[10px] text-slate-400 mb-4 leading-relaxed">
-                                        Official MTN &amp; Orange Money integration is ready — credentials will be activated by the administrator. Use sandbox mode to test wallet funding.
+                                        Official MTN Mobile Money integration is ready — credentials will be activated by the administrator. Use sandbox mode to test wallet funding.
                                     </p>
 
                                     {fundingResult && (
@@ -2074,20 +2074,8 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                     <form onSubmit={handleFundWallet} className="space-y-3">
                                         <div>
                                             <label className="block text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1.5">Provider</label>
-                                            <div className="grid grid-cols-2 gap-2">
-                                                {(["MTN", "ORANGE"] as const).map(p => (
-                                                    <button
-                                                        key={p}
-                                                        type="button"
-                                                        onClick={() => setFundingProvider(p)}
-                                                        className={`py-2 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all ${fundingProvider === p
-                                                                ? p === "MTN" ? "bg-yellow-500 text-black" : "bg-orange-500 text-white"
-                                                                : "bg-slate-600 text-slate-300 hover:bg-slate-500"
-                                                            }`}
-                                                    >
-                                                        {p === "MTN" ? "🟡 MTN" : "🟠 Orange"}
-                                                    </button>
-                                                ))}
+                                            <div className="w-full py-2 px-3 rounded-xl text-[11px] font-black uppercase tracking-wider bg-yellow-500 text-black text-center">
+                                                🟡 Mobile Money (MTN MoMo)
                                             </div>
                                         </div>
                                         <div>
@@ -3371,7 +3359,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                         <div>
                                             <span className="text-[10px] font-black text-slate-400 uppercase block">Expected Fare</span>
                                             <span className="text-xl font-black text-slate-900">{formatDual(activeRide.fare || 5.0)}</span>
-                                            <span className="text-[10px] text-slate-500 font-bold block mt-0.5">Payment: {activeRide.paymentMethod || "MOMO / Cash"}</span>
+                                            <span className="text-[10px] text-slate-500 font-bold block mt-0.5">Payment: {activeRide.paymentMethod?.toUpperCase() === "CASH" ? "Cash" : "Mobile Money"}</span>
                                         </div>
 
                                         <div className="flex flex-wrap items-center gap-2">

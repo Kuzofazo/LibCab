@@ -11,7 +11,7 @@ export default function Hero() {
     const [name, setName] = useState("");
     const [pickup, setPickup] = useState("");
     const [destination, setDestination] = useState("");
-    const [paymentMethod, setPaymentMethod] = useState("MOMO");
+    const [paymentMethod, setPaymentMethod] = useState<"MOMO" | "CASH">("MOMO");
     const [attemptedSubmit, setAttemptedSubmit] = useState(false);
 
     const isFormComplete = pickup.trim() !== "" && destination.trim() !== "";
@@ -162,10 +162,10 @@ export default function Hero() {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setPaymentMethod("STRIPE")}
-                                    className={`flex-1 py-3 rounded-xl font-bold text-xs transition-all border-2 ${paymentMethod === "STRIPE" ? "border-blue-600 bg-blue-50 text-blue-600" : "border-gray-100 bg-gray-50 text-gray-400 hover:bg-white"}`}
+                                    onClick={() => setPaymentMethod("CASH")}
+                                    className={`flex-1 py-3 rounded-xl font-bold text-xs transition-all border-2 ${paymentMethod === "CASH" ? "border-emerald-500 bg-emerald-50 text-emerald-700" : "border-gray-100 bg-gray-50 text-gray-400 hover:bg-white"}`}
                                 >
-                                    Card
+                                    Cash
                                 </button>
                             </div>
                         </div>

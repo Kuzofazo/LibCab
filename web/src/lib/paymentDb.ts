@@ -16,20 +16,6 @@ export interface MtnMomoConfig {
     ussdPromptEnabled: boolean;
 }
 
-export interface OrangeMoneyConfig {
-    enabled: boolean;
-    providerName: string;
-    merchantNumber: string;
-    businessName: string;
-    clientId: string;
-    clientSecret: string;
-    merchantKey: string;
-    targetEnvironment: "SANDBOX" | "PRODUCTION";
-    webhookSecret: string;
-    currency: "LRD" | "USD";
-    ussdPromptEnabled: boolean;
-}
-
 export interface DepositRulesConfig {
     depositMode: "PERCENTAGE" | "FIXED_AMOUNT" | "FULL_FARE";
     depositPercentage: number;
@@ -44,7 +30,6 @@ export interface DepositRulesConfig {
 
 export interface PaymentSystemConfig {
     mtn: MtnMomoConfig;
-    orange: OrangeMoneyConfig;
     depositRules: DepositRulesConfig;
     lastUpdated: string;
 }
@@ -53,7 +38,7 @@ export interface DepositTransaction {
     id: string;
     rideId: string;
     idempotencyKey: string;
-    provider: "MTN_MOMO" | "ORANGE_MONEY";
+    provider: "MTN_MOMO";
     amount: number;
     currency: "USD" | "LRD";
     fare: number;
@@ -126,16 +111,16 @@ let inMemoryTransactions: DepositTransaction[] = [
         id: "TXN-DEP-102",
         rideId: "RIDE-INIT-02",
         idempotencyKey: "DEP-RIDE-INIT-02",
-        provider: "ORANGE_MONEY",
+        provider: "MTN_MOMO",
         amount: 3.50,
         currency: "USD",
         fare: 17.50,
         depositRate: "20% Deposit",
-        customerPhone: "+231 77 987 6543",
+        customerPhone: "+231 88 987 6543",
         customerName: "David Cooper",
         driverName: "Sarah Doe Kamara",
         status: "SUCCESSFUL",
-        externalId: "OM-TXN-9912048",
+        externalId: "MTN-TXN-9912048",
         customerPromptStatus: "PIN_ENTERED",
         createdAt: new Date(Date.now() - 3600000 * 2).toISOString(),
         authorizedAt: new Date(Date.now() - 3600000 * 2 + 12000).toISOString(),
@@ -259,19 +244,6 @@ export async function getPaymentConfig(): Promise<PaymentSystemConfig> {
             currency: "LRD",
             ussdPromptEnabled: true,
         },
-        orange: {
-            enabled: true,
-            providerName: "Orange Money",
-            merchantNumber: "0777000200",
-            businessName: "AfriCab Transport Services Inc.",
-            clientId: "om_client_placeholder_id",
-            clientSecret: "••••••••••••••••••••••••",
-            merchantKey: "••••••••••••••••••••••••",
-            targetEnvironment: "SANDBOX",
-            webhookSecret: "whsec_orange_placeholder_key",
-            currency: "LRD",
-            ussdPromptEnabled: true,
-        },
         depositRules: {
             depositMode: "PERCENTAGE",
             depositPercentage: 20,
@@ -294,7 +266,6 @@ export async function savePaymentConfig(updates: Partial<PaymentSystemConfig>): 
     const current = await getPaymentConfig();
     const updated: PaymentSystemConfig = {
         mtn: updates.mtn ? { ...current.mtn, ...updates.mtn } : current.mtn,
-        orange: updates.orange ? { ...current.orange, ...updates.orange } : current.orange,
         depositRules: updates.depositRules ? { ...current.depositRules, ...updates.depositRules } : current.depositRules,
         lastUpdated: new Date().toISOString(),
     };
@@ -450,7 +421,7 @@ export async function getDepositByRideId(rideId: string): Promise<DepositTransac
  */
 export async function createDepositTransaction(data: {
     rideId: string;
-    provider: "MTN_MOMO" | "ORANGE_MONEY";
+    provider: "MTN_MOMO";
     amount: number;
     currency: "USD" | "LRD";
     fare: number;

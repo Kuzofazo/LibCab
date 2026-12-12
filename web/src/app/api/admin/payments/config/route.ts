@@ -4,7 +4,7 @@ import { getPaymentConfig, savePaymentConfig } from "@/lib/paymentDb";
 
 /**
  * GET /api/admin/payments/config
- * Retrieves current MTN, Orange, and deposit calculation rules.
+ * Retrieves current MTN Mobile Money and deposit calculation rules.
  * Masks sensitive API keys and secrets for secure display.
  */
 export async function GET(req: Request) {
@@ -24,11 +24,6 @@ export async function GET(req: Request) {
                 apiKey: config.mtn.apiKey ? "••••••••••••••••" : "",
                 subscriptionKey: config.mtn.subscriptionKey ? "••••••••••••••••" : "",
             },
-            orange: {
-                ...config.orange,
-                clientSecret: config.orange.clientSecret ? "••••••••••••••••" : "",
-                merchantKey: config.orange.merchantKey ? "••••••••••••••••" : "",
-            }
         };
 
         return NextResponse.json(masked);
@@ -59,15 +54,8 @@ export async function POST(req: Request) {
             subscriptionKey: body.mtn?.subscriptionKey && !body.mtn.subscriptionKey.includes("••") ? body.mtn.subscriptionKey : current.mtn.subscriptionKey,
         };
 
-        const sanitizedOrange = {
-            ...body.orange,
-            clientSecret: body.orange?.clientSecret && !body.orange.clientSecret.includes("••") ? body.orange.clientSecret : current.orange.clientSecret,
-            merchantKey: body.orange?.merchantKey && !body.orange.merchantKey.includes("••") ? body.orange.merchantKey : current.orange.merchantKey,
-        };
-
         const updated = await savePaymentConfig({
             mtn: sanitizedMtn,
-            orange: sanitizedOrange,
             depositRules: body.depositRules,
         });
 

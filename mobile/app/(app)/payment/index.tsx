@@ -12,7 +12,7 @@ export default function PaymentScreen() {
     const params = useLocalSearchParams();
     const { rideId, amount, driverName: paramDriverName, origin: paramOrigin, destination: paramDest } = params;
 
-    const [selectedMethod, setSelectedMethod] = useState<'MOMO' | 'ORANGE' | 'CARD' | 'CASH'>('MOMO');
+    const [selectedMethod, setSelectedMethod] = useState<'MOMO' | 'CASH'>('MOMO');
     const [payerPhone, setPayerPhone] = useState('+231 88 123 4567');
     const [processing, setProcessing] = useState(false);
     const [receiptData, setReceiptData] = useState<any | null>(null);
@@ -51,7 +51,7 @@ export default function PaymentScreen() {
                 amount: numericAmount,
                 payerPhone: payerPhone,
                 recipientPhone: data.driverPaymentPhone || data.driver?.user?.phone || "+231 77 000 8888 (AfriCab Merchant)",
-                method: selectedMethod === "MOMO" ? "MTN Mobile Money" : selectedMethod === "ORANGE" ? "Orange Money" : selectedMethod === "CARD" ? "Card / Stripe" : "Cash",
+                method: selectedMethod === "MOMO" ? "MTN Mobile Money" : "Cash",
                 date: new Date().toLocaleString()
             });
         } catch (e) {
@@ -64,7 +64,7 @@ export default function PaymentScreen() {
                 amount: numericAmount,
                 payerPhone: payerPhone,
                 recipientPhone: "+231 88 012 3456 (Driver MoMo)",
-                method: selectedMethod === "MOMO" ? "MTN Mobile Money" : selectedMethod === "ORANGE" ? "Orange Money" : "Cash",
+                method: selectedMethod === "MOMO" ? "MTN Mobile Money" : "Cash",
                 date: new Date().toLocaleString()
             });
         } finally {
@@ -214,44 +214,6 @@ export default function PaymentScreen() {
                     </View>
                     <View style={styles.radio}>
                         {selectedMethod === 'MOMO' && <View style={styles.radioInner} />}
-                    </View>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                    style={[
-                        styles.methodCard,
-                        selectedMethod === 'ORANGE' && styles.selectedMethod
-                    ]}
-                    onPress={() => setSelectedMethod('ORANGE')}
-                >
-                    <View style={styles.methodIcon}>
-                        <Ionicons name="phone-portrait-outline" size={22} color="#f97316" />
-                    </View>
-                    <View style={styles.methodInfo}>
-                        <Text style={styles.methodTitle}>Orange Money</Text>
-                        <Text style={styles.methodDesc}>Pay via Orange Money wallet</Text>
-                    </View>
-                    <View style={styles.radio}>
-                        {selectedMethod === 'ORANGE' && <View style={styles.radioInner} />}
-                    </View>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                    style={[
-                        styles.methodCard,
-                        selectedMethod === 'CARD' && styles.selectedMethod
-                    ]}
-                    onPress={() => setSelectedMethod('CARD')}
-                >
-                    <View style={styles.methodIcon}>
-                        <Ionicons name="card-outline" size={22} color="#0f172a" />
-                    </View>
-                    <View style={styles.methodInfo}>
-                        <Text style={styles.methodTitle}>Debit / Credit Card</Text>
-                        <Text style={styles.methodDesc}>Pay securely with Card</Text>
-                    </View>
-                    <View style={styles.radio}>
-                        {selectedMethod === 'CARD' && <View style={styles.radioInner} />}
                     </View>
                 </TouchableOpacity>
 

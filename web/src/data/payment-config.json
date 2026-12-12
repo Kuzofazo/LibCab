@@ -12,19 +12,6 @@
     "currency": "LRD",
     "ussdPromptEnabled": true
   },
-  "orange": {
-    "enabled": true,
-    "providerName": "Orange Money",
-    "merchantNumber": "0777000200",
-    "businessName": "AfriCab Transport Services Inc.",
-    "clientId": "om_client_placeholder_id",
-    "clientSecret": "••••••••••••••••••••••••",
-    "merchantKey": "••••••••••••••••••••••••",
-    "targetEnvironment": "SANDBOX",
-    "webhookSecret": "whsec_orange_placeholder_key",
-    "currency": "LRD",
-    "ussdPromptEnabled": true
-  },
   "depositRules": {
     "depositMode": "PERCENTAGE",
     "depositPercentage": 20,

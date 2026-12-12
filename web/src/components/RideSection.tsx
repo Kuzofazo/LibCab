@@ -115,7 +115,7 @@ export default function RideSection() {
                             </div>
                             <h4 className="text-lg font-bold">Mobile Money Support</h4>
                             <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
-                                Pay effortlessly using Lonestar Cell MTN MoMo, Orange Money Liberia, or USD cash.
+                                Pay effortlessly using Mobile Money (MTN MoMo) or Cash (USD/LRD).
                             </p>
                         </div>
                         <div className="space-y-3">

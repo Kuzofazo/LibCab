@@ -5,7 +5,7 @@ const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "https://africab-liberia.co
 export const metadata: Metadata = {
   title: "Book a Safe Taxi in Monrovia, Liberia – No App Required | AfriCab",
   description:
-    "Book an instant taxi ride in Monrovia right now — no smartphone app required. Enter your pickup location and destination. Pay with MTN MoMo, Orange Money, or cash. Fast, safe, affordable. Serving Sinkor, Paynesville, Congo Town & all of Greater Monrovia.",
+    "Book an instant taxi ride in Monrovia right now — no smartphone app required. Enter your pickup location and destination. Pay with Mobile Money (MTN MoMo) or cash. Fast, safe, affordable. Serving Sinkor, Paynesville, Congo Town & all of Greater Monrovia.",
   keywords: [
     "book taxi Monrovia now",
     "instant cab booking Liberia",
@@ -14,7 +14,7 @@ export const metadata: Metadata = {
     "taxi near me Monrovia",
     "safe cab Liberia no smartphone",
     "MTN MoMo taxi payment Liberia",
-    "Orange Money cab Liberia",
+    "cash taxi Monrovia Liberia",
     "affordable taxi Sinkor",
     "taxi Paynesville booking",
     "airport taxi Roberts International Airport Liberia",

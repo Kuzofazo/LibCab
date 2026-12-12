@@ -47,7 +47,7 @@ export default function TransactionHistory() {
                         }),
                         fare: r.fare || 5.0,
                         status: r.paymentStatus || 'PAID',
-                        paymentMethod: r.paymentMethod === 'ORANGE' ? 'Orange Money' : r.paymentMethod === 'CARD' ? 'Card / Stripe' : 'MTN Mobile Money'
+                        paymentMethod: r.paymentMethod === 'CASH' ? 'Cash' : 'MTN Mobile Money'
                     }));
 
                 setTransactions(txns);

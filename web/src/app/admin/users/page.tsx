@@ -698,7 +698,7 @@ export default function UsersPage() {
                                                 </div>
                                             ) : (
                                                 <div className="text-xs flex items-center gap-1 font-bold text-gray-600 uppercase">
-                                                    <CreditCard size={13} /> {user.preferredPaymentMethod || "NONE"}
+                                                    <CreditCard size={13} /> {user.preferredPaymentMethod === "CASH" ? "Cash" : user.preferredPaymentMethod ? "Mobile Money" : "NONE"}
                                                 </div>
                                             )}
                                         </td>
@@ -966,7 +966,7 @@ export default function UsersPage() {
                                                 onChange={e => setFormData({...formData, preferredPaymentMethod: e.target.value})}
                                             >
                                                 <option value="MOBILE_MONEY">Mobile Money</option>
-                                                <option value="CARD">Debit/Credit Card</option>
+                                                <option value="CASH">Cash</option>
                                             </select>
                                         </div>
                                     </div>

@@ -1,10 +1,10 @@
 /**
  * ==============================================================================
- * Mobile Money Integration Service — MTN Mobile Money & Orange Money
+ * Mobile Money Integration Service — MTN Mobile Money (MTN MoMo)
  * ==============================================================================
- * 
+ *
  * Modular service layer for Liberia Mobile Money collections & automatic ride deposits.
- * 
+ *
  * 1. MTN Mobile Money API (OpenAPI 2.0 Collection):
  *    - Base Sandbox URL: https://sandbox.momodeveloper.mtn.com
  *    - Base Production URL: https://proxy.momoapi.mtn.com
@@ -16,18 +16,7 @@
  *      - X-Reference-Id: UUID v4 (unique transaction reference)
  *      - X-Target-Environment: sandbox | live
  *      - Ocp-Apim-Subscription-Key: Merchant Subscription Key
- * 
- * 2. Orange Money WebPay API (Orange Developer Platform):
- *    - Base Sandbox URL: https://api.orange.com/orange-money-webpay/dev/v1
- *    - Base Production URL: https://api.orange.com/orange-money-webpay/lr/v1
- *    - Endpoints:
- *      - POST /oauth/v3/token (Client Credentials Grant)
- *      - POST /webpayment (Initiate mobile payment request)
- *      - GET  /transactionstatus (Query payment status)
- *    - Required Headers:
- *      - Authorization: Bearer {token}
- *      - Merchant-Key: Configured Orange Merchant identifier
- * 
+ *
  * Sandbox / Placeholder Mode:
  * When credentials are placeholders (default), the service runs in high-fidelity
  * sandbox simulation mode, recording real wallet ledger entries, issuing customer
@@ -100,20 +89,22 @@ export function calculateDeposit(fare: number, rules: PaymentSystemConfig["depos
 export async function initiateRideDeposit(params: {
     rideId: string;
     fare: number;
-    paymentMethod: string; // "MOMO", "MTN", "ORANGE", "ORANGE_MONEY"
+    paymentMethod: string; // "MOMO", "MTN", "MOBILE_MONEY"
     customerPhone?: string;
     customerName?: string;
     driverName?: string;
 }): Promise<InitiatePaymentResult> {
-    const config = await getPaymentConfig();
-    const provider: "MTN_MOMO" | "ORANGE_MONEY" = 
-        (params.paymentMethod.toUpperCase().includes("ORANGE")) ? "ORANGE_MONEY" : "MTN_MOMO";
+    const upper = (params.paymentMethod || "").toUpperCase();
+    if (["ORANGE", "CARD", "STRIPE", "VISA", "MASTERCARD", "DEBIT", "CREDIT"].some((p) => upper.includes(p))) {
+        throw new Error("Only Mobile Money (MTN MoMo) and Cash payments are supported on this platform.");
+    }
 
-    const providerConfig = provider === "MTN_MOMO" ? config.mtn : config.orange;
+    const config = await getPaymentConfig();
+    const provider: "MTN_MOMO" = "MTN_MOMO";
+    const providerConfig = config.mtn;
     const calc = calculateDeposit(params.fare || 10, config.depositRules);
 
-    const safeCustomerPhone = params.customerPhone || 
-        (provider === "MTN_MOMO" ? "+231 88 012 3456" : "+231 77 987 6543");
+    const safeCustomerPhone = params.customerPhone || "+231 88 012 3456";
     const safeCustomerName = params.customerName || "Rider";
 
     // 1. Create PENDING transaction in ledger (wallet available balance is NOT touched!)
@@ -129,10 +120,9 @@ export async function initiateRideDeposit(params: {
         driverName: params.driverName || "Driver",
     });
 
-    const isSandboxSimulation = 
-        providerConfig.targetEnvironment === "SANDBOX" || 
-        ("apiKey" in providerConfig && typeof providerConfig.apiKey === "string" && providerConfig.apiKey.includes("••••")) ||
-        ("clientSecret" in providerConfig && typeof providerConfig.clientSecret === "string" && providerConfig.clientSecret.includes("••••"));
+    const isSandboxSimulation =
+        providerConfig.targetEnvironment === "SANDBOX" ||
+        (typeof providerConfig.apiKey === "string" && providerConfig.apiKey.includes("••••"));
 
     // 2. Broadcast DEPOSIT_INITIATED SSE event so Rider screen prompts for PIN
     rideStreamManager.publish({

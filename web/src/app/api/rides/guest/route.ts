@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { rideStreamManager } from "@/lib/sse";
 import { DispatchEngine } from "@/services/dispatchEngine";
 import { ensureRideSchema } from "@/lib/rideSchema";
+import { isDisallowedPaymentMethod, normalizePaymentMethod } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -31,6 +32,10 @@ export async function POST(req: Request) {
 
         if (!pickup || !destination) {
             return NextResponse.json({ error: "Missing required fields: pickup and destination are required" }, { status: 400 });
+        }
+
+        if (isDisallowedPaymentMethod(payment)) {
+            return NextResponse.json({ error: "Only Mobile Money and Cash payments are supported on this platform." }, { status: 400 });
         }
 
         // 1. Resolve or Create Session
@@ -115,7 +120,7 @@ export async function POST(req: Request) {
                 destAddress: destination,
                 vehicleType: vehicleType || "Car",
                 rideCategory: rideCategory || "Regular",
-                paymentMethod: payment || "MOMO",
+                paymentMethod: normalizePaymentMethod(payment),
                 customerPaymentPhone: phone || guestPhone,
                 status: initialStatus,
                 paymentStatus: "PENDING",

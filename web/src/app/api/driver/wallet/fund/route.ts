@@ -1,8 +1,6 @@
 /**
  * POST /api/driver/wallet/fund
- * Initiates a wallet funding request via MTN or Orange Money (sandbox mode).
- * In sandbox: marks as SUCCESS immediately with a simulated reference.
- * In production: would initiate actual mobile money push request.
+ * Initiates a wallet funding request via Mobile Money (MTN MoMo, sandbox/production).
  */
 
 import { NextResponse } from "next/server";
@@ -20,12 +18,14 @@ export async function POST(req: Request) {
 
         const body = await req.json();
         const { amount, provider, phoneNumber } = body;
+        const normalizedProvider = typeof provider === "string" ? provider.trim().toUpperCase() : "";
+        const resolvedProvider = ["MTN", "MOMO", "MOBILE_MONEY"].includes(normalizedProvider) ? "MTN" : normalizedProvider;
 
         if (!amount || parseFloat(amount) <= 0) {
             return NextResponse.json({ error: "Invalid amount. Must be greater than 0." }, { status: 400 });
         }
-        if (!provider || !["MTN", "ORANGE"].includes(provider)) {
-            return NextResponse.json({ error: "Invalid payment provider. Use MTN or ORANGE." }, { status: 400 });
+        if (resolvedProvider !== "MTN") {
+            return NextResponse.json({ error: "Invalid payment provider. Only Mobile Money (MTN MoMo) is supported." }, { status: 400 });
         }
         if (!phoneNumber) {
             return NextResponse.json({ error: "Payment phone number is required" }, { status: 400 });
@@ -52,16 +52,16 @@ export async function POST(req: Request) {
         let isSandbox = true;
         try {
             const configs = await prisma.systemConfig.findMany({
-                where: { key: { in: ["mtn.apiKey", "orange.apiKey"] } }
+                where: { key: { in: ["mtn.apiKey"] } }
             });
             const configMap: Record<string, string> = {};
             for (const c of configs) configMap[c.key] = c.value;
-            isSandbox = !configMap[`${provider.toLowerCase()}.apiKey`] ||
-                configMap[`${provider.toLowerCase()}.apiKey`] === "SANDBOX";
+            isSandbox = !configMap["mtn.apiKey"] ||
+                configMap["mtn.apiKey"] === "SANDBOX";
         } catch {}
 
         const externalRef = isSandbox
-            ? `SANDBOX-${provider}-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+            ? `SANDBOX-${resolvedProvider}-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
             : null;
 
         if (isSandbox) {
@@ -70,10 +70,10 @@ export async function POST(req: Request) {
                 driverProfileId,
                 amount: parseFloat(amount),
                 category: "FUNDING",
-                provider,
+                provider: resolvedProvider,
                 externalRef: externalRef!,
-                idempotencyKey: `fund-${provider}-${payload.userId}-${Date.now()}`,
-                note: `[SANDBOX] ${provider} wallet top-up from ${phoneNumber}`,
+                idempotencyKey: `fund-${resolvedProvider}-${payload.userId}-${Date.now()}`,
+                note: `[SANDBOX] ${resolvedProvider} wallet top-up from ${phoneNumber}`,
             });
 
             const { wallet: updatedWallet } = await getDriverWallet(driverProfileId);
@@ -87,7 +87,7 @@ export async function POST(req: Request) {
                         driverId: driverProfileId,
                         balance: updatedWallet?.balance ?? txn.balanceAfter,
                         amount: parseFloat(amount),
-                        provider,
+                        provider: resolvedProvider,
                         externalRef,
                     },
                     timestamp: new Date().toISOString(),
@@ -97,7 +97,7 @@ export async function POST(req: Request) {
             return NextResponse.json({
                 success: true,
                 sandbox: true,
-                message: `[SANDBOX] ${parseFloat(amount).toFixed(2)} LRD successfully credited to your wallet via ${provider} Mobile Money.`,
+                message: `[SANDBOX] ${parseFloat(amount).toFixed(2)} LRD successfully credited to your wallet via ${resolvedProvider} Mobile Money.`,
                 transaction: txn,
                 newBalance: updatedWallet?.balance ?? txn.balanceAfter,
                 reference: externalRef,

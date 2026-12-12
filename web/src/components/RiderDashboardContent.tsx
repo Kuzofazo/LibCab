@@ -40,6 +40,7 @@ import {
     Car
 } from "lucide-react";
 import { formatDual } from "@/utils/currency";
+import { formatPaymentMethodLabel } from "@/lib/payments";
 import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -1983,7 +1984,7 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                 <div>
                                     <span className="text-[11px] font-bold text-slate-400 uppercase block">Payment &amp; Fare</span>
                                     <p className="text-sm font-black text-slate-900">
-                                        {formatDual(activeRide.fare || 27.00)} • {activeRide.paymentMethod || "MTN MoMo"}
+                                        {formatDual(activeRide.fare || 27.00)} • {formatPaymentMethodLabel(activeRide.paymentMethod)}
                                     </p>
                                 </div>
                                 <button type="button" className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center shadow-sm">
@@ -2612,18 +2613,30 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                                 )}
                             </div>
 
-                            {/* Payment Method Selector Row */}
-                            <div className="p-3.5 bg-slate-100 rounded-2xl flex items-center justify-between cursor-pointer hover:bg-slate-200/70 transition-colors">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex items-center -space-x-1.5">
-                                        <span className="w-4 h-4 rounded-full bg-red-500 inline-block" />
-                                        <span className="w-4 h-4 rounded-full bg-amber-400 inline-block" />
-                                    </div>
-                                    <span className="text-xs font-mono font-bold text-slate-900">
-                                        •••• 4568 ({bookingData.paymentMethod === "ORANGE" ? "Orange Money" : "MTN MoMo"})
-                                    </span>
-                                </div>
-                                <span className="text-slate-500 font-black text-sm">›</span>
+                            {/* Payment Method Selector */}
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <button
+                                    type="button"
+                                    onClick={() => setBookingData({ ...bookingData, paymentMethod: "MOMO" })}
+                                    className={`p-3 rounded-2xl border-2 flex items-center justify-center gap-2 text-xs font-black transition-all cursor-pointer ${bookingData.paymentMethod === "MOMO"
+                                        ? "border-amber-400 bg-amber-50 text-slate-950 shadow-sm"
+                                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                                    }`}
+                                >
+                                    <Smartphone size={15} className="text-amber-600" />
+                                    <span>Mobile Money</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setBookingData({ ...bookingData, paymentMethod: "CASH" })}
+                                    className={`p-3 rounded-2xl border-2 flex items-center justify-center gap-2 text-xs font-black transition-all cursor-pointer ${bookingData.paymentMethod === "CASH"
+                                        ? "border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm"
+                                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                                    }`}
+                                >
+                                    <span className="font-black text-emerald-600">$</span>
+                                    <span>Cash (USD/LRD)</span>
+                                </button>
                             </div>
 
                             {/* Total Fare Summary Display */}

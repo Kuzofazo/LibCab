@@ -6,6 +6,7 @@ import { idempotencyStore } from "@/lib/idempotency";
 import { rideStreamManager } from "@/lib/sse";
 import { DispatchEngine } from "@/services/dispatchEngine";
 import { ensureRideSchema } from "@/lib/rideSchema";
+import { isDisallowedPaymentMethod, normalizePaymentMethod } from "@/lib/payments";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -154,6 +155,10 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
         }
 
+        if (isDisallowedPaymentMethod(paymentMethod)) {
+            return NextResponse.json({ error: "Only Mobile Money and Cash payments are supported on this platform." }, { status: 400 });
+        }
+
         if (!finalRiderId) {
             let guestUser = await prisma.user.findUnique({ where: { email: "guest@africab.com" } });
             if (!guestUser) {
@@ -256,7 +261,7 @@ export async function POST(req: Request) {
                 destLng: parsedDestLng,
                 vehicleType: vehicleType || "Car",
                 rideCategory: rideCategory || "Regular",
-                paymentMethod: paymentMethod || "MOMO",
+                paymentMethod: normalizePaymentMethod(paymentMethod),
                 customerPaymentPhone: customerPaymentPhone || guestPhone || undefined,
                 driverPaymentPhone: driverPaymentPhone || undefined,
                 fare: finalFare,
@@ -503,6 +508,10 @@ export async function PATCH(req: Request) {
             return NextResponse.json({ error: "Ride ID is required" }, { status: 400 });
         }
 
+        if (isDisallowedPaymentMethod(paymentMethod)) {
+            return NextResponse.json({ error: "Only Mobile Money and Cash payments are supported on this platform." }, { status: 400 });
+        }
+
         let walletRefundOnCancel: { refunded: boolean; amount?: number; balance?: number; message?: string } = { refunded: false, amount: 0 };
         const cancelledByActor = reqCancelledBy || (user.role === "RIDER" ? "RIDER" : user.role === "DRIVER" ? "DRIVER" : "ADMIN");
         const resolvedCancelReason =
@@ -514,7 +523,7 @@ export async function PATCH(req: Request) {
         const updateData: Record<string, unknown> = {
             status: status || undefined,
             paymentStatus: paymentStatus || undefined,
-            paymentMethod: paymentMethod || undefined,
+            paymentMethod: paymentMethod ? normalizePaymentMethod(paymentMethod) : undefined,
             customerPaymentPhone: customerPaymentPhone || undefined,
             driverPaymentPhone: driverPaymentPhone || undefined,
             fare: fare !== undefined ? parseFloat(fare) : undefined,

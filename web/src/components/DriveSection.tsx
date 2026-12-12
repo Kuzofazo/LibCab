@@ -43,7 +43,7 @@ export default function DriveSection() {
                                 </div>
                                 <h3 className="text-lg font-bold text-gray-900 mb-2">Instant MoMo Cashout</h3>
                                 <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
-                                    Withdraw your earnings daily via Lonestar Cell MTN MoMo or Orange Money with zero delays.
+                                    Withdraw your earnings daily via Mobile Money (MTN MoMo) with zero delays.
                                 </p>
                             </div>
 
@@ -98,7 +98,7 @@ export default function DriveSection() {
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                                    <span>Mobile Money Account (MTN/Orange)</span>
+                                    <span>Mobile Money Account (MTN MoMo)</span>
                                 </div>
                             </div>
                         </div>

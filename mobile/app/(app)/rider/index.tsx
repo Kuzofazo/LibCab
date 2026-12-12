@@ -12,6 +12,7 @@ export default function RiderScreen() {
     const router = useRouter();
     const [serviceMode, setServiceMode] = useState<'Transport' | 'Taxi' | 'Delivery'>('Taxi');
     const [selectedTier, setSelectedTier] = useState<'Standard' | 'Comfort' | 'Business'>('Standard');
+    const [paymentMethod, setPaymentMethod] = useState<'MOMO' | 'CASH'>('MOMO');
     const [shareLocation, setShareLocation] = useState(true);
 
     const [pickup, setPickup] = useState('2578 Bergen Blvd, New York');
@@ -80,7 +81,7 @@ export default function RiderScreen() {
                     rideCategory: selectedTier,
                     fare: fareAmount,
                     customerPaymentPhone: "+231 88 123 4567",
-                    paymentMethod: "MOMO"
+                    paymentMethod: paymentMethod
                 })
             });
 
@@ -279,14 +280,19 @@ export default function RiderScreen() {
                             />
                         </View>
 
-                        {/* Payment Card / MoMo Row */}
+                        {/* Payment Method Row */}
                         <View style={styles.paymentMethodRow}>
                             <View style={{ flex: 1 }}>
-                                <Text style={styles.rSubLabel}>Payment card</Text>
-                                <Text style={styles.rMainText}>MasterCard ****4568</Text>
+                                <Text style={styles.rSubLabel}>Payment method</Text>
+                                <Text style={styles.rMainText}>
+                                    {activeRide?.paymentMethod === 'CASH' || paymentMethod === 'CASH' ? 'Cash (USD/LRD)' : 'Mobile Money (MTN MoMo)'}
+                                </Text>
                             </View>
-                            <TouchableOpacity style={styles.editBtn}>
-                                <Ionicons name="pencil" size={13} color="#475569" />
+                            <TouchableOpacity
+                                style={styles.editBtn}
+                                onPress={() => setPaymentMethod((prev) => (prev === 'MOMO' ? 'CASH' : 'MOMO'))}
+                            >
+                                <Ionicons name="swap-horizontal" size={14} color="#475569" />
                             </TouchableOpacity>
                         </View>
 
@@ -432,15 +438,31 @@ export default function RiderScreen() {
                             </TouchableOpacity>
                         </View>
 
-                        {/* Payment Card Row */}
-                        <TouchableOpacity style={styles.paymentSelector}>
-                            <View style={styles.mastercardCircleRow}>
-                                <View style={[styles.mcCircle, { backgroundColor: '#ef4444' }]} />
-                                <View style={[styles.mcCircle, { backgroundColor: '#f59e0b', marginLeft: -8 }]} />
-                            </View>
-                            <Text style={styles.paymentMasked}>•••• 4568</Text>
-                            <Ionicons name="chevron-forward" size={16} color="#64748b" />
-                        </TouchableOpacity>
+                        {/* Payment Method Selector Row (Mobile Money & Cash Only) */}
+                        <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.paymentSelector,
+                                    { flex: 1, marginBottom: 0, justifyContent: 'center' },
+                                    paymentMethod === 'MOMO' && { backgroundColor: '#fffbeb', borderColor: '#f59e0b' }
+                                ]}
+                                onPress={() => setPaymentMethod('MOMO')}
+                            >
+                                <Ionicons name="phone-portrait-outline" size={16} color="#d97706" style={{ marginRight: 6 }} />
+                                <Text style={[styles.paymentMasked, { flex: 0, fontFamily: undefined }]}>Mobile Money</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.paymentSelector,
+                                    { flex: 1, marginBottom: 0, justifyContent: 'center' },
+                                    paymentMethod === 'CASH' && { backgroundColor: '#ecfdf5', borderColor: '#10b981' }
+                                ]}
+                                onPress={() => setPaymentMethod('CASH')}
+                            >
+                                <Ionicons name="cash-outline" size={16} color="#059669" style={{ marginRight: 6 }} />
+                                <Text style={[styles.paymentMasked, { flex: 0, fontFamily: undefined }]}>Cash</Text>
+                            </TouchableOpacity>
+                        </View>
 
                         {/* Bottom Action: Golden Request Button + Filter Icon Button */}
                         <View style={styles.requestBottomRow}>
@@ -645,15 +667,6 @@ const styles = StyleSheet.create({
         marginBottom: 16,
         borderWidth: 1,
         borderColor: '#e2e8f0',
-    },
-    mastercardCircleRow: {
-        flexDirection: 'row',
-        marginRight: 10,
-    },
-    mcCircle: {
-        width: 14,
-        height: 14,
-        borderRadius: 7,
     },
     paymentMasked: {
         flex: 1,

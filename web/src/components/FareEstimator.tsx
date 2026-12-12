@@ -344,7 +344,7 @@ export default function FareEstimator() {
                                 ≈ {formatLRD(finalPriceUsd)}
                             </div>
                             <div className="text-[10px] text-gray-400 mt-2">
-                                Accepts MTN MoMo, Orange Money &amp; Cash
+                                Accepts Mobile Money (MTN MoMo) &amp; Cash
                             </div>
                         </div>
 

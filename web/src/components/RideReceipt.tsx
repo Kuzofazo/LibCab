@@ -197,7 +197,7 @@ export default function RideReceipt({
                             {formatDual(fareAmount)}
                         </p>
                         <p className="text-[11px] text-emerald-600 font-semibold mt-0.5">
-                            ✓ Paid via {ride.paymentMethod || "Mobile Money"}
+                            ✓ Paid via {ride.paymentMethod?.toUpperCase() === "CASH" ? "Cash" : "Mobile Money (MTN MoMo)"}
                         </p>
                     </div>
                 </div>
@@ -210,7 +210,7 @@ export default function RideReceipt({
                         <Smartphone size={14} className="text-slate-500" /> Payment Route &amp; Phone Numbers
                     </span>
                     <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                        {ride.paymentMethod === "ORANGE" ? "Orange Money" : ride.paymentMethod === "STRIPE" ? "Debit / Credit Card" : "MTN MoMo"}
+                        {ride.paymentMethod?.toUpperCase() === "CASH" ? "Cash" : "Mobile Money (MTN MoMo)"}
                     </span>
                 </div>
 

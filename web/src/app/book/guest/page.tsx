@@ -40,6 +40,7 @@ import { MapProvider, useMapProvider } from "@/components/map/MapProvider";
 import type { AutocompletePrediction } from "@/services/map/LocationProvider";
 import { GpsFilter } from "@/lib/gpsFilter";
 import { buildSegmentedRoutes, haversineDistanceKm } from "@/lib/routing";
+import { normalizePaymentMethod } from "@/lib/payments";
 
 // Lazy-load MapComponent
 const MapComponent = dynamic(() => import("@/components/MapComponent"), {
@@ -130,7 +131,7 @@ function GuestBookingContent() {
     const [trip, setTrip] = useState({
         pickup: searchParams.get("pickup") || searchParams.get("origin") || "Current Location (Detecting GPS...)",
         destination: searchParams.get("destination") || "Redlight, Paynesville",
-        payment: searchParams.get("payment") || "MOMO",
+        payment: normalizePaymentMethod(searchParams.get("payment")),
         name: searchParams.get("name") || "",
         category: searchParams.get("category") || searchParams.get("tier") || "Regular",
         vehicleType: searchParams.get("vehicleType") || "Car"
@@ -401,7 +402,7 @@ function GuestBookingContent() {
                 destination: data.destAddress || prev.destination,
                 category: data.rideCategory || prev.category,
                 vehicleType: data.vehicleType || prev.vehicleType,
-                payment: data.paymentMethod || prev.payment,
+                payment: normalizePaymentMethod(data.paymentMethod || prev.payment),
                 name: data.passengerName || prev.name,
             }));
             if (data.originLat && data.originLng) {
@@ -1180,36 +1181,26 @@ function GuestBookingContent() {
                                     {/* Payment Method */}
                                     <div className="space-y-2.5">
                                         <label className="text-[11px] font-black text-slate-500 uppercase tracking-wider block">Payment Option</label>
-                                        <div className="grid grid-cols-3 gap-2.5">
+                                        <div className="grid grid-cols-2 gap-3">
                                             <button
                                                 type="button"
                                                 onClick={() => setTrip({ ...trip, payment: "MOMO" })}
                                                 className={cn(
-                                                    "py-3 px-3 rounded-2xl border font-black text-xs transition-all text-center cursor-pointer",
-                                                    trip.payment === "MOMO" || trip.payment === "MTN" ? "bg-amber-400 text-slate-950 border-amber-400 shadow-sm" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                                                    "py-3.5 px-3 rounded-2xl border font-black text-xs transition-all text-center cursor-pointer",
+                                                    trip.payment === "MOMO" ? "bg-amber-400 text-slate-950 border-amber-400 shadow-sm" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                                                 )}
                                             >
-                                                MTN MoMo
+                                                📱 Mobile Money
                                             </button>
                                             <button
                                                 type="button"
-                                                onClick={() => setTrip({ ...trip, payment: "ORANGE" })}
+                                                onClick={() => setTrip({ ...trip, payment: "CASH" })}
                                                 className={cn(
-                                                    "py-3 px-3 rounded-2xl border font-black text-xs transition-all text-center cursor-pointer",
-                                                    trip.payment === "ORANGE" ? "bg-orange-500 text-white border-orange-500 shadow-sm" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                                                    "py-3.5 px-3 rounded-2xl border font-black text-xs transition-all text-center cursor-pointer",
+                                                    trip.payment === "CASH" ? "bg-emerald-600 text-white border-emerald-600 shadow-sm" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                                                 )}
                                             >
-                                                Orange Money
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setTrip({ ...trip, payment: "STRIPE" })}
-                                                className={cn(
-                                                    "py-3 px-3 rounded-2xl border font-black text-xs transition-all text-center cursor-pointer",
-                                                    trip.payment === "STRIPE" ? "bg-black text-white border-black shadow-sm" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                                                )}
-                                            >
-                                                Card / Cash
+                                                💵 Cash (USD/LRD)
                                             </button>
                                         </div>
                                     </div>

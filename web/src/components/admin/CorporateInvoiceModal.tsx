@@ -278,9 +278,8 @@ export default function CorporateInvoiceModal({
                                     <span className="font-black text-slate-900 uppercase tracking-wider block mb-1">
                                         Payment Instructions (Liberia)
                                     </span>
-                                    <p>📱 <strong>MTN Mobile Money Merchant:</strong> *156*3*123456# (AfriCab)</p>
-                                    <p>🍊 <strong>Orange Money Merchant:</strong> #144*4*654321#</p>
-                                    <p>🏦 <strong>Ecobank Liberia Wire:</strong> USD Account # 0011029482910</p>
+                                    <p>📱 <strong>Mobile Money Merchant (MTN MoMo):</strong> *156*3*123456# (AfriCab)</p>
+                                    <p>💵 <strong>Cash Settlement:</strong> USD / LRD Direct Receipt</p>
                                     <p className="text-[11px] text-slate-400 pt-1">
                                         Please cite invoice number <strong>{invoice.invoiceNumber}</strong> with your remittance.
                                     </p>

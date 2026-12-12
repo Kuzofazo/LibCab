@@ -30,7 +30,7 @@ const plans = [
             "Up to 50 employees",
             "Dedicated account manager",
             "Priority & VIP dispatch",
-            "Mobile Money & card billing",
+            "Mobile Money & cash billing",
             "Real-time ride tracking dashboard",
             "Advanced analytics & reports",
         ],
@@ -134,7 +134,7 @@ export default function BusinessSection() {
                         </div>
                         <h3 className="text-base font-bold mb-1.5 text-white">Flexible Payment Options</h3>
                         <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
-                            Pay via Mobile Money (MTN/Orange), corporate bank transfer, or USD card. LRD and USD invoicing supported.
+                            Pay via Mobile Money (MTN MoMo) or Cash (USD/LRD). LRD and USD invoicing supported.
                         </p>
                     </div>
 

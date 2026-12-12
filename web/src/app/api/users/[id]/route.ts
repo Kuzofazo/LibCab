@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { verifyJWT } from "@/lib/auth";
 import bcrypt from "bcryptjs";
+import { isDisallowedPaymentMethod, normalizePreferredPaymentMethod } from "@/lib/payments";
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -93,7 +94,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         if (phone !== undefined) updateData.phone = typeof phone === "string" ? phone.trim() : phone;
         if (role !== undefined) updateData.role = role;
         if (isActive !== undefined) updateData.isActive = isActive;
-        if (preferredPaymentMethod !== undefined) updateData.preferredPaymentMethod = preferredPaymentMethod;
+        if (preferredPaymentMethod !== undefined) {
+            if (isDisallowedPaymentMethod(preferredPaymentMethod)) {
+                return NextResponse.json({ error: "Only Mobile Money and Cash are supported as preferred payment methods." }, { status: 400, headers: NO_CACHE_HEADERS });
+            }
+            updateData.preferredPaymentMethod = normalizePreferredPaymentMethod(preferredPaymentMethod);
+        }
 
         if (password && typeof password === "string" && password.trim() !== "") {
             updateData.password = await bcrypt.hash(password.trim(), 10);

@@ -1346,11 +1346,10 @@ export default function DispatchPage() {
                                 <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
                                     Payment Method
                                 </label>
-                                <div className="grid grid-cols-3 gap-2">
+                                <div className="grid grid-cols-2 gap-2">
                                     {[
                                         { id: "MOMO", label: "📱 Mobile Money" },
                                         { id: "CASH", label: "💵 Cash (USD/LRD)" },
-                                        { id: "CORPORATE", label: "🏢 Corporate Account" },
                                     ].map(method => (
                                         <button
                                             key={method.id}
