@@ -102,6 +102,12 @@ export async function GET(req: Request) {
                 lastPing: driver.lastPing,
                 isLive,
             },
+        }, {
+            headers: {
+                "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
         });
     } catch (error: any) {
         console.error("Driver live location API error:", error);

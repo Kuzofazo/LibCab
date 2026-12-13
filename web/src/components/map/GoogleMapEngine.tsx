@@ -17,19 +17,31 @@ const ANIMATE_DURATION_MS = 1100;
 function animateLatLng(
     setPos: (p: { lat: number; lng: number }) => void,
     from: { lat: number; lng: number },
-    to: { lat: number; lng: number }
+    to: { lat: number; lng: number },
+    rafRef: React.MutableRefObject<number | null>,
+    currentRef: React.MutableRefObject<{ lat: number; lng: number }>
 ) {
+    if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+    }
     const start = performance.now();
     function step(now: number) {
         const t = Math.min((now - start) / ANIMATE_DURATION_MS, 1);
         const ease = 1 - Math.pow(1 - t, 3);
-        setPos({
+        const nextPos = {
             lat: from.lat + (to.lat - from.lat) * ease,
             lng: from.lng + (to.lng - from.lng) * ease,
-        });
-        if (t < 1) requestAnimationFrame(step);
+        };
+        currentRef.current = nextPos;
+        setPos(nextPos);
+        if (t < 1) {
+            rafRef.current = requestAnimationFrame(step);
+        } else {
+            rafRef.current = null;
+        }
     }
-    requestAnimationFrame(step);
+    rafRef.current = requestAnimationFrame(step);
 }
 
 function AnimatedDriverMarker({
@@ -45,16 +57,22 @@ function AnimatedDriverMarker({
 }) {
     const [pos, setPos] = useState({ lat: marker.lat, lng: marker.lng });
     const prevRef = useRef({ lat: marker.lat, lng: marker.lng });
+    const rafRef = useRef<number | null>(null);
     const isAssigned = marker.type === "ASSIGNED_DRIVER";
 
     useEffect(() => {
         const from = prevRef.current;
         const to = { lat: marker.lat, lng: marker.lng };
         if (Math.abs(from.lat - to.lat) > 0.00001 || Math.abs(from.lng - to.lng) > 0.00001) {
-            animateLatLng(setPos, from, to);
-            prevRef.current = to;
+            animateLatLng(setPos, from, to, rafRef, prevRef);
         }
     }, [marker.lat, marker.lng]);
+
+    useEffect(() => {
+        return () => {
+            if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+        };
+    }, []);
 
     return (
         <React.Fragment>
@@ -142,7 +160,10 @@ function InnerGoogleMap({
             if (followLive) {
                 const primaryDriver = markers.find((m) => m.type === "ASSIGNED_DRIVER");
                 if (primaryDriver) {
-                    map.panTo({ lat: primaryDriver.lat, lng: primaryDriver.lng });
+                    const currentBounds = map.getBounds();
+                    if (!currentBounds || !currentBounds.contains({ lat: primaryDriver.lat, lng: primaryDriver.lng })) {
+                        map.panTo({ lat: primaryDriver.lat, lng: primaryDriver.lng });
+                    }
                 }
             }
             return;

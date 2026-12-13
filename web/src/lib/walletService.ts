@@ -666,9 +666,43 @@ export async function deductRideDeposit(opts: WalletDebitOptions): Promise<Walle
     if (isDbOnline()) {
         try {
             await ensureDriverWalletSchema();
-            const ride = await prisma.ride.findUnique({ where: { id: rideId }, select: { depositDeducted: true } });
+            const ride = await prisma.ride.findUnique({ where: { id: rideId }, select: { depositDeducted: true, depositAmount: true } });
             if (ride?.depositDeducted) {
-                return { success: true, error: "Deposit already deducted for this ride" };
+                const existingWallet = await prisma.driverWallet.findUnique({
+                    where: { driverId: driverProfileId },
+                    select: { balance: true },
+                }).catch(() => null);
+                return {
+                    success: true,
+                    error: "Deposit already deducted for this ride",
+                    balance: existingWallet?.balance,
+                };
+            }
+
+            if (typeof (prisma as any)?.walletTransaction?.findFirst === "function") {
+                const existingPgTx = await prisma.walletTransaction.findFirst({
+                    where: { idempotencyKey: iKey, status: "SUCCESS" },
+                    include: { wallet: { select: { balance: true } } },
+                }).catch(() => null);
+                if (existingPgTx) {
+                    await prisma.ride.update({
+                        where: { id: rideId },
+                        data: { depositDeducted: true, depositAmount: existingPgTx.amount },
+                    }).catch(() => {});
+                    return {
+                        success: true,
+                        transaction: {
+                            ...existingPgTx,
+                            type: existingPgTx.type as any,
+                            category: existingPgTx.category as any,
+                            status: existingPgTx.status as any,
+                            createdAt: existingPgTx.createdAt instanceof Date
+                                ? existingPgTx.createdAt.toISOString()
+                                : String(existingPgTx.createdAt),
+                        },
+                        balance: existingPgTx.wallet?.balance ?? existingPgTx.balanceAfter,
+                    };
+                }
             }
 
             const wallet = await prisma.driverWallet.findUnique({ where: { driverId: driverProfileId } });
@@ -725,12 +759,17 @@ export async function deductRideDeposit(opts: WalletDebitOptions): Promise<Walle
                         type: txRecord.type as any,
                         category: txRecord.category as any,
                         status: txRecord.status as any,
-                        createdAt: txRecord.createdAt.toISOString(),
+                        createdAt: txRecord.createdAt instanceof Date
+                            ? txRecord.createdAt.toISOString()
+                            : String(txRecord.createdAt),
                     },
                     balance: txRecord.balanceAfter,
                 };
             }
-        } catch {
+        } catch (err) {
+            if (err instanceof Error && (err.message.includes("Insufficient balance") || err.message.includes("suspended"))) {
+                return { success: false, error: err.message };
+            }
             markDbFailed();
         }
     }
@@ -775,6 +814,131 @@ export async function deductRideDeposit(opts: WalletDebitOptions): Promise<Walle
     writeStoredData(data);
 
     return { success: true, transaction: newTx, balance: balanceAfter };
+}
+
+export interface CollectRideDepositParams {
+    driverProfileId: string;
+    rideId: string;
+    fare?: number | null;
+    userId?: string | null;
+    email?: string | null;
+    note?: string;
+}
+
+export interface CollectRideDepositResult {
+    eligible: boolean;
+    deducted: boolean;
+    alreadyDeducted: boolean;
+    depositAmount: number;
+    balance: number;
+    minBalance: number;
+    shortfall: number;
+    transaction?: TransactionRecord;
+    error?: string;
+}
+
+/**
+ * Checks driver wallet eligibility and atomically deducts the ride deposit
+ * once per ride (idempotent across acceptance and trip start).
+ */
+export async function collectRideDepositIfDue(params: CollectRideDepositParams): Promise<CollectRideDepositResult> {
+    const { driverProfileId, rideId, fare, userId, email, note } = params;
+    await ensureDriverWallet(driverProfileId, {
+        userId: userId ?? undefined,
+        email: email ?? undefined,
+    });
+
+    let resolvedFare = fare ?? null;
+    if (isDbOnline() && typeof (prisma as any)?.ride?.findUnique === "function") {
+        try {
+            const existingRide = await prisma.ride.findUnique({
+                where: { id: rideId },
+                select: { depositDeducted: true, depositAmount: true, fare: true },
+            });
+            if (resolvedFare == null && existingRide?.fare != null) {
+                resolvedFare = existingRide.fare;
+            }
+            if (existingRide?.depositDeducted) {
+                const el = await checkDriverEligibility(driverProfileId);
+                return {
+                    eligible: true,
+                    deducted: false,
+                    alreadyDeducted: true,
+                    depositAmount: Number(existingRide.depositAmount ?? (await calculateRideDeposit(resolvedFare))),
+                    balance: el.balance,
+                    minBalance: el.minBalance,
+                    shortfall: 0,
+                };
+            }
+        } catch {
+            // Fall through to standard eligibility & deduction path
+        }
+    }
+
+    const depositAmount = await calculateRideDeposit(resolvedFare);
+    const eligibility = await checkDriverEligibility(driverProfileId);
+    const requiredMinimum = Math.max(eligibility.minBalance, depositAmount);
+
+    if (!eligibility.eligible || eligibility.balance < depositAmount) {
+        const shortfall = Math.max(0, requiredMinimum - eligibility.balance);
+        return {
+            eligible: false,
+            deducted: false,
+            alreadyDeducted: false,
+            depositAmount,
+            balance: eligibility.balance,
+            minBalance: requiredMinimum,
+            shortfall,
+            error:
+                eligibility.balance < depositAmount
+                    ? `Insufficient wallet balance for ride deposit. Required: ${depositAmount.toFixed(2)} LRD, Available: ${eligibility.balance.toFixed(2)} LRD.`
+                    : `Insufficient Wallet Balance. Your balance is ${eligibility.balance.toFixed(2)} LRD. You need at least ${eligibility.minBalance.toFixed(2)} LRD to accept rides. Please fund your wallet to continue.`,
+        };
+    }
+
+    const deductResult = await deductRideDeposit({
+        driverProfileId,
+        rideId,
+        amount: depositAmount,
+        idempotencyKey: `ride-deposit-${rideId}`,
+        note: note || `Deposit for ride ${rideId}`,
+    });
+
+    if (!deductResult.success) {
+        const refreshed = await checkDriverEligibility(driverProfileId);
+        return {
+            eligible: false,
+            deducted: false,
+            alreadyDeducted: false,
+            depositAmount,
+            balance: refreshed.balance,
+            minBalance: requiredMinimum,
+            shortfall: Math.max(0, requiredMinimum - refreshed.balance),
+            error: deductResult.error || "Failed to deduct ride deposit from wallet.",
+        };
+    }
+
+    const newBalance = typeof deductResult.balance === "number"
+        ? deductResult.balance
+        : Math.max(0, eligibility.balance - depositAmount);
+
+    if (isDbOnline() && typeof (prisma as any)?.ride?.update === "function") {
+        await prisma.ride.update({
+            where: { id: rideId },
+            data: { depositDeducted: true, depositAmount },
+        }).catch(() => {});
+    }
+
+    return {
+        eligible: true,
+        deducted: Boolean(deductResult.transaction),
+        alreadyDeducted: !deductResult.transaction,
+        depositAmount,
+        balance: newBalance,
+        minBalance: requiredMinimum,
+        shortfall: 0,
+        transaction: deductResult.transaction,
+    };
 }
 
 // ─── Refund Ride Deposit ─────────────────────────────────────────────────────

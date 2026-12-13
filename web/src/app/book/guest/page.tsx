@@ -41,6 +41,8 @@ import type { AutocompletePrediction } from "@/services/map/LocationProvider";
 import { GpsFilter } from "@/lib/gpsFilter";
 import { buildSegmentedRoutes, haversineDistanceKm } from "@/lib/routing";
 import { normalizePaymentMethod } from "@/lib/payments";
+import CustomerRideAlertBanner from "@/components/CustomerRideAlertBanner";
+import { useCustomerRideAlerts } from "@/lib/customerRideAlerts";
 
 // Lazy-load MapComponent
 const MapComponent = dynamic(() => import("@/components/MapComponent"), {
@@ -178,6 +180,39 @@ function GuestBookingContent() {
     const driverRef = useRef<RideStatus | null>(driver);
     useEffect(() => { stepRef.current = step; }, [step]);
     useEffect(() => { driverRef.current = driver; }, [driver]);
+
+    const guestAlerts = useCustomerRideAlerts({
+        rideId: step === 3 ? rideId : null,
+        status: driver?.status ?? null,
+        paymentAwaitingPassenger: (driver as any)?.paymentAwaitingPassenger ?? false,
+        cancelledAfterStart: (driver as any)?.cancelledAfterStart ?? false,
+        driverCoords:
+            driverLiveCoords ??
+            (driver?.driver?.currentLat && driver?.driver?.currentLng
+                ? { lat: Number(driver.driver.currentLat), lng: Number(driver.driver.currentLng) }
+                : null),
+        originCoords:
+            driver?.originLat && driver?.originLng
+                ? { lat: Number(driver.originLat), lng: Number(driver.originLng) }
+                : userCoordinates,
+        destCoords:
+            driver?.destLat && driver?.destLng
+                ? { lat: Number(driver.destLat), lng: Number(driver.destLng) }
+                : destCoords,
+        driverName: driver?.driver?.user?.name || null,
+        vehicleLabel: driver?.driver
+            ? `${driver.driver.vehicleColor || ""} ${driver.driver.vehicleModel || driver.driver.vehicleType || "Vehicle"}`.trim()
+            : null,
+        licensePlate: driver?.driver?.licensePlate || null,
+        pickupAddress: driver?.originAddress || trip.pickup || null,
+        destAddress: driver?.destAddress || trip.destination || null,
+    });
+    const guestPickupAlertRef = useRef(guestAlerts.triggerPickupArrivalAlert);
+    const guestDropoffAlertRef = useRef(guestAlerts.triggerDropoffArrivalAlert);
+    useEffect(() => {
+        guestPickupAlertRef.current = guestAlerts.triggerPickupArrivalAlert;
+        guestDropoffAlertRef.current = guestAlerts.triggerDropoffArrivalAlert;
+    }, [guestAlerts.triggerPickupArrivalAlert, guestAlerts.triggerDropoffArrivalAlert]);
 
     // Dynamic Fare Calculation
     const basePrices = {
@@ -545,8 +580,20 @@ function GuestBookingContent() {
                         }
                     }
 
+                    if (type === "PAYMENT_REQUESTED" && data && (data.rideId === rideId || parsed.rideId === rideId)) {
+                        if (data.cancellationType !== "AFTER_START") {
+                            guestDropoffAlertRef.current?.(data.rideId || parsed.rideId || rideId);
+                        }
+                        setDriver((prev) => prev ? { ...prev, paymentAwaitingPassenger: true, fare: data.fare || prev.fare } as RideStatus : prev);
+                    }
+
                     if (["RIDE_ACCEPTED", "DRIVER_ARRIVED", "RIDE_UPDATED", "DRIVER_ASSIGNED", "RIDE_STARTED", "RIDE_CANCELLED", "RIDE_COMPLETED"].includes(type)) {
                         if (data && (data.id === rideId || parsed.rideId === rideId)) {
+                            if (type === "DRIVER_ARRIVED" || data.status === "ARRIVED") {
+                                guestPickupAlertRef.current?.(data.id || parsed.rideId || rideId);
+                            } else if ((type === "RIDE_COMPLETED" || data.status === "COMPLETED") && !data.cancelledAfterStart) {
+                                guestDropoffAlertRef.current?.(data.id || parsed.rideId || rideId);
+                            }
                             setDriver(data);
                             if (data.originAddress || data.destAddress) {
                                 setTrip(prev => ({
@@ -595,6 +642,7 @@ function GuestBookingContent() {
                             prev.fare !== data.fare ||
                             prev.destAddress !== data.destAddress ||
                             prev.driver?.id !== data.driver?.id ||
+                            (prev as any).paymentAwaitingPassenger !== data.paymentAwaitingPassenger ||
                             (data.stops?.length ?? 0) !== (prev.stops?.length ?? 0)
                         ) {
                             return { ...prev, ...data };
@@ -650,6 +698,7 @@ function GuestBookingContent() {
                 }
             } catch {}
         };
+        pollLiveDriver();
         const liveGpsInterval = setInterval(pollLiveDriver, 2000);
 
         return () => {
@@ -1607,6 +1656,14 @@ function GuestBookingContent() {
                             </div>
 
                             {/* Live Map */}
+                            <CustomerRideAlertBanner
+                                banner={guestAlerts.banner}
+                                onDismiss={guestAlerts.dismissBanner}
+                                audioUnlocked={guestAlerts.audioUnlocked}
+                                blockedKind={guestAlerts.blockedKind}
+                                hasActiveRide={Boolean(driver && driver.status !== "COMPLETED" && driver.status !== "CANCELLED")}
+                                onEnableAudio={guestAlerts.enableAudioAndNotifications}
+                            />
                             <div className="space-y-3">
                                 {driverLiveCoords && liveEta && (
                                     <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-slate-950 text-white text-xs">

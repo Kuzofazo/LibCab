@@ -56,6 +56,8 @@ import RiderHistoryModal from "@/components/RiderHistoryModal";
 import LostItemReportModal from "@/components/LostItemReportModal";
 import PaymentModal from "@/components/PaymentModal";
 import ChangeDestinationModal from "@/components/ChangeDestinationModal";
+import CustomerRideAlertBanner from "@/components/CustomerRideAlertBanner";
+import { useCustomerRideAlerts } from "@/lib/customerRideAlerts";
 
 // Shallow equality check for ride objects
 function rideChanged(prev: any, next: any): boolean {
@@ -250,6 +252,39 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
     } | null>(null);
     const liveDriverPosRef = React.useRef<typeof liveDriverPos>(null);
     const sseLastEventRef = React.useRef<number>(0);
+
+    const customerAlerts = useCustomerRideAlerts({
+        rideId: activeRide?.id ?? null,
+        status: activeRide?.status ?? null,
+        paymentAwaitingPassenger: activeRide?.paymentAwaitingPassenger ?? false,
+        cancelledAfterStart: activeRide?.cancelledAfterStart ?? false,
+        driverCoords:
+            liveDriverPos ??
+            (activeRide?.driver?.currentLat && activeRide?.driver?.currentLng
+                ? { lat: Number(activeRide.driver.currentLat), lng: Number(activeRide.driver.currentLng) }
+                : null),
+        originCoords:
+            activeRide?.originLat && activeRide?.originLng
+                ? { lat: Number(activeRide.originLat), lng: Number(activeRide.originLng) }
+                : null,
+        destCoords:
+            activeRide?.destLat && activeRide?.destLng
+                ? { lat: Number(activeRide.destLat), lng: Number(activeRide.destLng) }
+                : null,
+        driverName: activeRide?.driver?.user?.name || activeRide?.driver?.name || null,
+        vehicleLabel: activeRide?.driver
+            ? `${activeRide.driver.vehicleColor || ""} ${activeRide.driver.vehicleModel || activeRide.driver.vehicleType || "Vehicle"}`.trim()
+            : null,
+        licensePlate: activeRide?.driver?.licensePlate || null,
+        pickupAddress: activeRide?.originAddress || null,
+        destAddress: activeRide?.destAddress || null,
+    });
+    const triggerPickupAlertRef = React.useRef(customerAlerts.triggerPickupArrivalAlert);
+    const triggerDropoffAlertRef = React.useRef(customerAlerts.triggerDropoffArrivalAlert);
+    useEffect(() => {
+        triggerPickupAlertRef.current = customerAlerts.triggerPickupArrivalAlert;
+        triggerDropoffAlertRef.current = customerAlerts.triggerDropoffArrivalAlert;
+    }, [customerAlerts.triggerPickupArrivalAlert, customerAlerts.triggerDropoffArrivalAlert]);
 
     useEffect(() => { liveDriverPosRef.current = liveDriverPos; }, [liveDriverPos]);
     useEffect(() => { userCoordinatesRef.current = userCoordinates; }, [userCoordinates]);
@@ -505,43 +540,53 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                             const myId = userIdRef.current;
                             const myRideId = activeRideIdRef.current;
                             const driverId = data.driverId;
+                            const currentActive = activeRideRef.current;
 
-                            setActiveRide((prev: any) => {
-                                const isForMyRide = prev && (
+                            const isForMyRide = Boolean(
+                                currentActive &&
+                                (
                                     (myRideId && (eventRideId === myRideId || data.activeRideId === myRideId)) ||
-                                    (myId && (data.riderId === myId || prev.riderId === myId || prev.rider?.id === myId)) ||
-                                    prev.driverId === driverId ||
-                                    prev.driver?.id === driverId ||
-                                    prev.driver?.userId === data.userId ||
-                                    prev.driverId === data.driverProfileId
-                                );
+                                    (myId && data.riderId === myId) ||
+                                    (driverId && (currentActive.driverId === driverId || currentActive.driver?.id === driverId)) ||
+                                    (data.driverProfileId && currentActive.driverId === data.driverProfileId) ||
+                                    (data.userId && currentActive.driver?.userId === data.userId)
+                                )
+                            );
 
-                                if (isForMyRide && data.lat && data.lng) {
-                                    setLiveDriverPos({
-                                        lat: Number(data.lat),
-                                        lng: Number(data.lng),
-                                        heading: Number(data.heading ?? 0),
-                                        speed: Number(data.speed ?? 0),
-                                    });
+                            if (isForMyRide && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+                                const nextLat = Number(data.lat);
+                                const nextLng = Number(data.lng);
+                                const nextHeading = Number(data.heading ?? 0);
+                                const nextSpeed = Number(data.speed ?? 0);
+                                setLiveDriverPos({
+                                    lat: nextLat,
+                                    lng: nextLng,
+                                    heading: nextHeading,
+                                    speed: nextSpeed,
+                                });
+                                setActiveRide((prev: any) => {
+                                    if (!prev) return prev;
                                     return {
                                         ...prev,
                                         driver: {
                                             ...prev.driver,
-                                            currentLat: Number(data.lat),
-                                            currentLng: Number(data.lng),
-                                            speed: Number(data.speed ?? 0),
-                                            heading: Number(data.heading ?? 0),
+                                            currentLat: nextLat,
+                                            currentLng: nextLng,
+                                            speed: nextSpeed,
+                                            heading: nextHeading,
                                         }
                                     };
-                                }
-                                return prev;
-                            });
+                                });
+                            }
                         }
 
                         if (type === "PAYMENT_REQUESTED") {
                             const myId = userIdRef.current;
                             const myRideId = activeRideIdRef.current;
                             if (data && (data.riderId === myId || data.rideId === myRideId || eventRideId === myRideId || !data.riderId)) {
+                                if (data.cancellationType !== "AFTER_START") {
+                                    triggerDropoffAlertRef.current?.(data.rideId || eventRideId || myRideId);
+                                }
                                 setShowPaymentModal(true);
                                 setPaymentModalFare(data.fare);
                                 setPaymentModalMode(data.cancellationType === "AFTER_START" ? "CANCELLATION_AFTER_START" : "COMPLETION");
@@ -593,6 +638,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                             const myId = userIdRef.current;
                             const myRideId = activeRideIdRef.current;
                             if (data && (data.riderId === myId || data.id === myRideId || eventRideId === myRideId)) {
+                                if (type === "DRIVER_ARRIVED" || data.status === "ARRIVED") {
+                                    triggerPickupAlertRef.current?.(data.id || eventRideId || myRideId);
+                                } else if ((type === "RIDE_COMPLETED" || data.status === "COMPLETED") && !data.cancelledAfterStart) {
+                                    triggerDropoffAlertRef.current?.(data.id || eventRideId || myRideId);
+                                }
                                 if (data.status === "CANCELLED") {
                                     setActiveRide(null);
                                     setLiveDriverPos(null);
@@ -641,11 +691,11 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
 
         // ── Continuous live driver tracking backup: poll /api/driver/live every 2s ──
         // Always runs regardless of SSE timing because Vercel serverless lambdas don't share in-memory SSE state
-        const fallbackInterval = setInterval(() => {
+        const pollLivePosition = () => {
             const rideId = activeRideIdRef.current;
             if (!rideId || activeRideRef.current?.status === "COMPLETED") return;
 
-            fetch(`/api/driver/live?rideId=${rideId}`)
+            fetch(`/api/driver/live?rideId=${rideId}&_t=${Date.now()}`, { cache: "no-store" })
                 .then(r => r.ok ? r.json() : null)
                 .then(result => {
                     if (!result?.driver?.lat || !result?.driver?.lng) return;
@@ -660,7 +710,9 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                     });
                 })
                 .catch(() => { });
-        }, 2000);
+        };
+
+        const fallbackInterval = setInterval(pollLivePosition, 2000);
 
         return () => {
             destroyed = true;
@@ -670,6 +722,20 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    // Immediately pull driver coordinates whenever an assigned ride begins or transitions stage
+    useEffect(() => {
+        if (!activeRide?.id) return;
+        if (!["ASSIGNED", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeRide.status)) return;
+        fetch(`/api/driver/live?rideId=${activeRide.id}&_t=${Date.now()}`, { cache: "no-store" })
+            .then(r => r.ok ? r.json() : null)
+            .then(result => {
+                if (!result?.driver?.lat || !result?.driver?.lng) return;
+                const { lat, lng, heading, speed } = result.driver;
+                setLiveDriverPos({ lat: Number(lat), lng: Number(lng), heading: Number(heading ?? 0), speed: Number(speed ?? 0) });
+            })
+            .catch(() => {});
+    }, [activeRide?.id, activeRide?.status]);
 
     const handleTriggerSOS = async () => {
         if (!activeRide) return;
@@ -1597,6 +1663,14 @@ export default function RiderDashboardContent({ user }: RiderDashboardContentPro
                     )}
 
                     {/* CASE 2: Active Ride Tracking */}
+                    <CustomerRideAlertBanner
+                        banner={customerAlerts.banner}
+                        onDismiss={customerAlerts.dismissBanner}
+                        audioUnlocked={customerAlerts.audioUnlocked}
+                        blockedKind={customerAlerts.blockedKind}
+                        hasActiveRide={Boolean(activeRide && activeRide.status !== "COMPLETED" && activeRide.status !== "CANCELLED")}
+                        onEnableAudio={customerAlerts.enableAudioAndNotifications}
+                    />
                     {activeRide && activeRide.status !== "COMPLETED" && (
                         <div className="space-y-4">
                             {/* Top Drag Handle */}

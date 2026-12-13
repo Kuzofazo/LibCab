@@ -531,61 +531,57 @@ export async function PATCH(req: Request) {
 
         if (status === "IN_PROGRESS") {
             updateData.startedAt = new Date();
+        }
 
-            // ── Wallet Deposit Deduction on Ride Start ──────────────────────
-            // Fetch the current ride to get driverId and check if already deducted
+        if (status === "ACCEPTED" || status === "EN_ROUTE" || status === "ARRIVED" || status === "IN_PROGRESS") {
+            // Ensure ride deposit is deducted exactly once (at accept time, or idempotently on progression)
             const currentRide = await prisma.ride.findUnique({
                 where: { id },
-                select: { driverId: true, depositDeducted: true, fare: true },
+                select: { driverId: true, depositDeducted: true, fare: true, bookingReference: true },
             });
+            const resolvedDriverId = currentRide?.driverId || driverId;
 
-            if (currentRide?.driverId && !currentRide.depositDeducted) {
+            if (resolvedDriverId && !currentRide?.depositDeducted) {
                 try {
-                    const { deductRideDeposit, calculateRideDeposit, checkDriverEligibility } = await import("@/lib/walletService");
-
-                    const depositAmount = await calculateRideDeposit(currentRide.fare);
-                    const eligibility = await checkDriverEligibility(currentRide.driverId);
-
-                    if (!eligibility.eligible || eligibility.balance < depositAmount) {
-                        return NextResponse.json({
-                            error: `Insufficient wallet balance to start ride. Required deposit: ${depositAmount.toFixed(2)} LRD, Available: ${eligibility.balance.toFixed(2)} LRD.`,
-                            code: "INSUFFICIENT_WALLET_BALANCE",
-                            balance: eligibility.balance,
-                            depositAmount,
-                        }, { status: 402 });
-                    }
-
-                    const deductResult = await deductRideDeposit({
-                        driverProfileId: currentRide.driverId,
+                    const { collectRideDepositIfDue } = await import("@/lib/walletService");
+                    const walletCharge = await collectRideDepositIfDue({
+                        driverProfileId: resolvedDriverId,
                         rideId: id,
-                        amount: depositAmount,
-                        idempotencyKey: `ride-deposit-${id}`,
-                        note: `Deposit for ride ${id}`,
+                        fare: currentRide?.fare ?? (fare !== undefined ? parseFloat(fare) : null),
+                        note: `Deposit for ride ${currentRide?.bookingReference || id}`,
                     });
 
-                    if (!deductResult.success) {
+                    if (!walletCharge.eligible) {
                         return NextResponse.json({
-                            error: deductResult.error || "Wallet deduction failed. Cannot start ride.",
-                            code: "WALLET_DEDUCTION_FAILED",
+                            error: walletCharge.error || `Insufficient wallet balance. Required deposit: ${walletCharge.depositAmount.toFixed(2)} LRD, Available: ${walletCharge.balance.toFixed(2)} LRD.`,
+                            code: "INSUFFICIENT_WALLET_BALANCE",
+                            balance: walletCharge.balance,
+                            minBalance: walletCharge.minBalance,
+                            depositAmount: walletCharge.depositAmount,
+                            shortfall: walletCharge.shortfall,
                         }, { status: 402 });
                     }
 
-                    // Broadcast wallet update to driver dashboard & admin in real time
-                    try {
-                        rideStreamManager.publish({
-                            type: "WALLET_UPDATED",
-                            driverId: currentRide.driverId,
-                            data: {
-                                driverId: currentRide.driverId,
-                                balance: deductResult.balance,
-                                deductedAmount: depositAmount,
-                                rideId: id,
-                            },
-                            timestamp: new Date().toISOString(),
-                        });
-                    } catch {}
+                    updateData.depositDeducted = true;
+                    updateData.depositAmount = walletCharge.depositAmount;
+
+                    if (walletCharge.deducted) {
+                        try {
+                            rideStreamManager.publish({
+                                type: "WALLET_UPDATED",
+                                driverId: resolvedDriverId,
+                                data: {
+                                    driverId: resolvedDriverId,
+                                    balance: walletCharge.balance,
+                                    deductedAmount: walletCharge.depositAmount,
+                                    rideId: id,
+                                },
+                                timestamp: new Date().toISOString(),
+                            });
+                        } catch {}
+                    }
                 } catch (walletErr) {
-                    console.error("Wallet deduction error on ride start:", walletErr);
+                    console.error("Wallet deduction error on ride progression:", walletErr);
                 }
             }
         } else if (status === "COMPLETED") {

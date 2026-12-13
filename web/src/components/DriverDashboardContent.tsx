@@ -1239,7 +1239,8 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                 },
                 body: JSON.stringify({
                     rideId,
-                    driverPaymentPhone: user.phone || currentUser?.phone || "+231 88 012 3456"
+                    driverPaymentPhone: user.phone || currentUser?.phone || "+231 88 012 3456",
+                    ...(myCoords ? { lat: myCoords.lat, lng: myCoords.lng, heading: driverHeading } : {}),
                 })
             });
 
@@ -1248,6 +1249,15 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
             if (res.ok && data.success) {
                 setIncomingOffer(null);
                 if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+                // Backend auto-marks accepted drivers online; sync React state so continuous GPS watchPosition starts immediately
+                setIsOnline(true);
+                if (typeof data.wallet?.balance === "number") {
+                    setWalletData((prev: any) => prev ? {
+                        ...prev,
+                        wallet: prev.wallet ? { ...prev.wallet, balance: data.wallet.balance } : prev.wallet,
+                        eligibility: prev.eligibility ? { ...prev.eligibility, balance: data.wallet.balance } : prev.eligibility,
+                    } : prev);
+                }
                 if (data.ride) {
                     setActiveRide(data.ride);
                     activeRideRef.current = data.ride;
@@ -1258,9 +1268,23 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                 }
                 setShowDirectionsPrompt(true);
                 fetchRides(user.id);
-                // Immediately broadcast current coordinates so customer's tracking map updates instantly
+                fetchWallet();
+                setTimeout(() => fetchWallet(), 1200);
+                // Immediately broadcast current coordinates (or acquire fresh GPS fix) so customer sees driver movement immediately
                 if (myCoords) {
-                    broadcastLocation(myCoords.lat, myCoords.lng);
+                    broadcastLocation(myCoords.lat, myCoords.lng, 0, driverHeading);
+                } else if (typeof navigator !== "undefined" && navigator.geolocation) {
+                    navigator.geolocation.getCurrentPosition(
+                        (pos) => {
+                            const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+                            const hd = pos.coords.heading || 0;
+                            setMyCoords(coords);
+                            setDriverHeading(hd);
+                            broadcastLocation(coords.lat, coords.lng, pos.coords.speed || 0, hd);
+                        },
+                        () => {},
+                        { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+                    );
                 }
             } else if (data.code === "RIDE_CANCELLED") {
                 alert(data.error || "This ride request was cancelled by the customer.");

@@ -16,6 +16,8 @@ export type AlertSoundKind =
     | "DRIVER_REQUEST"
     | "ADMIN_REQUEST"
     | "ACCEPTED"
+    | "CUSTOMER_DRIVER_ARRIVED"
+    | "CUSTOMER_DROPOFF_ARRIVED"
     | "CANCELLED"
     | "SOS";
 
@@ -128,6 +130,21 @@ function getWavUrl(kind: AlertSoundKind | "SILENT"): string {
                 { freq1: 523.25, durationSec: 0.14, gapAfterSec: 0.02, gain: 0.65 },
                 { freq1: 659.25, durationSec: 0.14, gapAfterSec: 0.02, gain: 0.65 },
                 { freq1: 783.99, durationSec: 0.28, gapAfterSec: 0.02, gain: 0.7 },
+            ]);
+            break;
+        case "CUSTOMER_DRIVER_ARRIVED":
+            url = buildWavDataUri([
+                { freq1: 659.25, freq2: 1318.51, durationSec: 0.18, gapAfterSec: 0.04, gain: 0.85 },
+                { freq1: 880.0, freq2: 1318.51, durationSec: 0.18, gapAfterSec: 0.04, gain: 0.85 },
+                { freq1: 1046.5, freq2: 1567.98, durationSec: 0.36, gapAfterSec: 0.04, gain: 0.9 },
+            ]);
+            break;
+        case "CUSTOMER_DROPOFF_ARRIVED":
+            url = buildWavDataUri([
+                { freq1: 523.25, freq2: 1046.5, durationSec: 0.15, gapAfterSec: 0.03, gain: 0.82 },
+                { freq1: 659.25, freq2: 1318.51, durationSec: 0.15, gapAfterSec: 0.03, gain: 0.85 },
+                { freq1: 783.99, freq2: 1567.98, durationSec: 0.16, gapAfterSec: 0.03, gain: 0.86 },
+                { freq1: 1046.5, freq2: 1567.98, durationSec: 0.42, gapAfterSec: 0.04, gain: 0.92 },
             ]);
             break;
         case "CANCELLED":
@@ -415,6 +432,19 @@ function playWebAudioSynthesized(kind: AlertSoundKind): boolean {
                 scheduleTone(ctx, 523.25, 0.0, 0.18, 0.35, "sine");
                 scheduleTone(ctx, 659.25, 0.12, 0.18, 0.35, "sine");
                 scheduleTone(ctx, 783.99, 0.24, 0.32, 0.38, "sine");
+            } else if (kind === "CUSTOMER_DRIVER_ARRIVED") {
+                scheduleTone(ctx, 659.25, 0.0, 0.2, 0.45, "sine");
+                scheduleTone(ctx, 1318.51, 0.0, 0.2, 0.22, "triangle");
+                scheduleTone(ctx, 880.0, 0.21, 0.2, 0.45, "sine");
+                scheduleTone(ctx, 1318.51, 0.21, 0.2, 0.24, "triangle");
+                scheduleTone(ctx, 1046.5, 0.42, 0.38, 0.5, "sine");
+                scheduleTone(ctx, 1567.98, 0.42, 0.38, 0.28, "triangle");
+            } else if (kind === "CUSTOMER_DROPOFF_ARRIVED") {
+                scheduleTone(ctx, 523.25, 0.0, 0.16, 0.42, "sine");
+                scheduleTone(ctx, 659.25, 0.16, 0.16, 0.44, "sine");
+                scheduleTone(ctx, 783.99, 0.32, 0.18, 0.46, "sine");
+                scheduleTone(ctx, 1046.5, 0.5, 0.44, 0.52, "sine");
+                scheduleTone(ctx, 1567.98, 0.5, 0.44, 0.26, "triangle");
             } else if (kind === "CANCELLED") {
                 const now = ctx.currentTime;
                 const osc = ctx.createOscillator();
@@ -489,6 +519,14 @@ export function playAcceptedChime(): boolean {
     return playAlertSound("ACCEPTED");
 }
 
+export function playCustomerDriverArrivedSound(): boolean {
+    return playAlertSound("CUSTOMER_DRIVER_ARRIVED");
+}
+
+export function playCustomerDropoffArrivedSound(): boolean {
+    return playAlertSound("CUSTOMER_DROPOFF_ARRIVED");
+}
+
 export function playCancelAlertSound(): boolean {
     return playAlertSound("CANCELLED");
 }
@@ -502,6 +540,10 @@ export function playAlertSound(kind: AlertSoundKind): boolean {
         triggerVibration([400, 120, 400, 120, 600]);
     } else if (kind === "ADMIN_REQUEST") {
         triggerVibration([250, 100, 250]);
+    } else if (kind === "CUSTOMER_DRIVER_ARRIVED") {
+        triggerVibration([300, 110, 300, 110, 400]);
+    } else if (kind === "CUSTOMER_DROPOFF_ARRIVED") {
+        triggerVibration([250, 100, 250, 100, 450]);
     } else if (kind === "CANCELLED") {
         triggerVibration([200, 100, 200, 100, 300]);
     } else if (kind === "SOS") {

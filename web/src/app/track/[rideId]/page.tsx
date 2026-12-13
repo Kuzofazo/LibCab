@@ -24,6 +24,8 @@ import Link from "next/link";
 import dynamic from "next/dynamic";
 import { formatUSD, formatLRD } from "@/utils/currency";
 import ShareModal from "@/components/ShareModal";
+import CustomerRideAlertBanner from "@/components/CustomerRideAlertBanner";
+import { useCustomerRideAlerts } from "@/lib/customerRideAlerts";
 
 const Map = dynamic(() => import("@/components/MapComponent"), {
     ssr: false,
@@ -82,10 +84,39 @@ export default function PublicTrackRidePage() {
     const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
     const [routeData, setRouteData] = useState<{ distance: string; eta: string } | null>(null);
 
+    const trackAlerts = useCustomerRideAlerts({
+        rideId: ride?.id ?? null,
+        status: ride?.status ?? null,
+        paymentAwaitingPassenger: (ride as any)?.paymentAwaitingPassenger ?? false,
+        cancelledAfterStart: (ride as any)?.cancelledAfterStart ?? false,
+        driverCoords:
+            ride?.driver?.currentLat && ride?.driver?.currentLng
+                ? { lat: Number(ride.driver.currentLat), lng: Number(ride.driver.currentLng) }
+                : null,
+        originCoords:
+            ride?.originLat && ride?.originLng
+                ? { lat: Number(ride.originLat), lng: Number(ride.originLng) }
+                : null,
+        destCoords:
+            ride?.destLat && ride?.destLng
+                ? { lat: Number(ride.destLat), lng: Number(ride.destLng) }
+                : null,
+        driverName: ride?.driver?.name || null,
+        vehicleLabel: ride?.driver
+            ? `${ride.driver.vehicleColor || ""} ${ride.driver.vehicleModel || ride.vehicleType || "Vehicle"}`.trim()
+            : null,
+        licensePlate: ride?.driver?.licensePlate || null,
+        pickupAddress: ride?.originAddress || null,
+        destAddress: ride?.destAddress || null,
+    });
+
     async function fetchRideStatus() {
         if (!rideId) return;
         try {
-            const res = await fetch(`/api/rides/${rideId}/public`);
+            const res = await fetch(`/api/rides/${rideId}/public?_t=${Date.now()}`, {
+                cache: "no-store",
+                headers: { "Cache-Control": "no-cache" },
+            });
             if (!res.ok) {
                 if (res.status === 404) throw new Error("Ride not found or expired.");
                 throw new Error("Unable to fetch ride tracking data.");
@@ -287,6 +318,14 @@ export default function PublicTrackRidePage() {
             </header>
 
             <main className="container mx-auto px-4 py-8 max-w-4xl space-y-6">
+                <CustomerRideAlertBanner
+                    banner={trackAlerts.banner}
+                    onDismiss={trackAlerts.dismissBanner}
+                    audioUnlocked={trackAlerts.audioUnlocked}
+                    blockedKind={trackAlerts.blockedKind}
+                    hasActiveRide={Boolean(ride && ride.status !== "COMPLETED" && ride.status !== "CANCELLED")}
+                    onEnableAudio={trackAlerts.enableAudioAndNotifications}
+                />
                 {/* Emergency / Safety Alert Banner if triggered */}
                 {ride?.sosAlert && (
                     <div className="p-4 rounded-2xl bg-red-600/20 border-2 border-red-500 text-red-200 flex items-center gap-3 animate-pulse">

@@ -8,12 +8,20 @@ import { fetchRoadRoute } from "@/lib/routing";
 // ─── Smooth driver marker animation ───────────────────────────────────────
 const ANIMATE_DURATION_MS = 1100;
 
+function routeEndpointKey(origin: [number, number], dest: [number, number]): string {
+    return `${origin[0].toFixed(4)},${origin[1].toFixed(4)}-${dest[0].toFixed(4)},${dest[1].toFixed(4)}`;
+}
+
 function animateMarker(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     marker: any,
     from: { lat: number; lng: number },
     to: { lat: number; lng: number }
 ) {
+    if (marker._africabAnimRaf) {
+        cancelAnimationFrame(marker._africabAnimRaf);
+        marker._africabAnimRaf = null;
+    }
     const start = performance.now();
     function step(now: number) {
         const t = Math.min((now - start) / ANIMATE_DURATION_MS, 1);
@@ -23,11 +31,16 @@ function animateMarker(
         try {
             marker.setLatLng([lat, lng]);
         } catch {
+            marker._africabAnimRaf = null;
             return;
         }
-        if (t < 1) requestAnimationFrame(step);
+        if (t < 1) {
+            marker._africabAnimRaf = requestAnimationFrame(step);
+        } else {
+            marker._africabAnimRaf = null;
+        }
     }
-    requestAnimationFrame(step);
+    marker._africabAnimRaf = requestAnimationFrame(step);
 }
 
 export default function LeafletMapEngine({
@@ -55,6 +68,7 @@ export default function LeafletMapEngine({
     const [followLive, setFollowLive] = useState(true);
     const followLiveRef = useRef(true);
     const lastStageFitKeyRef = useRef<string>("");
+    const prevRouteKeysRef = useRef<string>("");
     const userMovedRef = useRef(false);
 
     useEffect(() => {
@@ -233,6 +247,7 @@ export default function LeafletMapEngine({
                 </div>`;
 
             if (isDriver) {
+                const iconSig = `${m.type}|${m.vehicleType || ""}|${Math.round(m.heading || 0)}|${m.etaText || ""}|${m.distanceText || ""}|${m.title}`;
                 const existing = driverMarkersRef.current.get(m.id);
                 if (existing) {
                     const prevLatLng = existing.getLatLng();
@@ -241,12 +256,16 @@ export default function LeafletMapEngine({
                     if (Math.abs(from.lat - to.lat) > 0.00001 || Math.abs(from.lng - to.lng) > 0.00001) {
                         animateMarker(existing, from, to);
                     }
-                    const newIcon = L.divIcon({ html: iconHtml, className: "", iconAnchor: anchor });
-                    existing.setIcon(newIcon);
-                    existing.setPopupContent(popupContent);
+                    if (existing._africabIconSig !== iconSig) {
+                        existing._africabIconSig = iconSig;
+                        const newIcon = L.divIcon({ html: iconHtml, className: "", iconAnchor: anchor });
+                        existing.setIcon(newIcon);
+                        existing.setPopupContent(popupContent);
+                    }
                 } else {
                     const divIcon = L.divIcon({ html: iconHtml, className: "", iconAnchor: anchor });
                     const marker = L.marker([m.lat, m.lng], { icon: divIcon });
+                    (marker as any)._africabIconSig = iconSig;
                     marker.bindPopup(popupContent, { maxWidth: 240, closeButton: true });
                     marker.on("click", () => { if (onMarkerClick) onMarkerClick(m); });
                     marker.addTo(mapRef.current);
@@ -277,31 +296,54 @@ export default function LeafletMapEngine({
             try {
                 mapRef.current.fitBounds(bounds, { padding: [55, 55], maxZoom: 16 });
             } catch {}
+        } else if (followLiveRef.current) {
+            const assignedDriver = markers.find((m) => m.type === "ASSIGNED_DRIVER");
+            if (assignedDriver) {
+                try {
+                    const viewBounds = mapRef.current.getBounds();
+                    if (viewBounds && !viewBounds.pad(-0.12).contains([assignedDriver.lat, assignedDriver.lng])) {
+                        mapRef.current.panTo([assignedDriver.lat, assignedDriver.lng], { animate: true, duration: 0.75 });
+                    }
+                } catch {}
+            }
         }
     }, [markers, routes, ready, onMarkerClick]);
 
-    // 4. Road-following OSRM route drawing (race-free cleanup)
+    // 4. Road-following OSRM route drawing (flicker-free & quantized to prevent 2s rebuild flashes)
     useEffect(() => {
         if (!mapRef.current || !ready || !leafletRef.current) return;
         const L = leafletRef.current;
+
+        if (!routes || routes.length === 0) {
+            routeLayersRef.current.forEach((layer) => {
+                try { mapRef.current?.removeLayer(layer); } catch {}
+            });
+            routeLayersRef.current = [];
+            prevRouteKeysRef.current = "";
+            return;
+        }
+
+        const newKey = routes
+            .map((r) => `${r.id}:${routeEndpointKey(r.origin, r.destination)}:${r.color || ""}:${Boolean(r.dashed || r.dashArray)}`)
+            .join("|");
+        if (newKey === prevRouteKeysRef.current && routeLayersRef.current.length > 0) return;
+        prevRouteKeysRef.current = newKey;
+
         let cancelled = false;
-
-        routeLayersRef.current.forEach((layer) => {
-            try { mapRef.current?.removeLayer(layer); } catch {}
-        });
-        routeLayersRef.current = [];
-
-        if (!routes || routes.length === 0) return;
 
         (async () => {
             let primaryDistKm = 0;
             let primaryMinutes = 0;
+            const nextLayers: any[] = [];
 
             for (let idx = 0; idx < routes.length; idx++) {
                 const route = routes[idx];
                 if (!route.origin || !route.destination) continue;
                 const result = await fetchRoadRoute(route.origin, route.destination);
-                if (cancelled || !mapRef.current) return;
+                if (cancelled || !mapRef.current) {
+                    nextLayers.forEach((layer) => { try { mapRef.current?.removeLayer(layer); } catch {} });
+                    return;
+                }
 
                 const poly = L.polyline(result.coords, {
                     color: route.color || "#0f172a",
@@ -310,15 +352,23 @@ export default function LeafletMapEngine({
                     dashArray: route.dashArray || (route.dashed ? "8, 8" : undefined),
                     lineJoin: "round",
                     lineCap: "round",
-                }).addTo(mapRef.current);
-
-                routeLayersRef.current.push(poly);
+                });
+                nextLayers.push(poly);
 
                 if (idx === 0) {
                     primaryDistKm = result.distanceKm;
                     primaryMinutes = result.durationMinutes;
                 }
             }
+
+            if (cancelled || !mapRef.current) return;
+
+            const oldLayers = routeLayersRef.current;
+            nextLayers.forEach((layer) => layer.addTo(mapRef.current));
+            oldLayers.forEach((layer) => {
+                try { mapRef.current?.removeLayer(layer); } catch {}
+            });
+            routeLayersRef.current = nextLayers;
 
             if (!cancelled && onRouteCalculated && primaryDistKm > 0) {
                 onRouteCalculated({
@@ -331,10 +381,6 @@ export default function LeafletMapEngine({
 
         return () => {
             cancelled = true;
-            routeLayersRef.current.forEach((layer) => {
-                try { mapRef.current?.removeLayer(layer); } catch {}
-            });
-            routeLayersRef.current = [];
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [routes, ready]);
