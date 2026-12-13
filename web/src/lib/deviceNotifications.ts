@@ -52,6 +52,7 @@ export async function showDeviceNotification(opts: DeviceNotificationOptions): P
     const notificationOptions: NotificationOptions & {
         renotify?: boolean;
         vibrate?: number[];
+        silent?: boolean;
     } = {
         body: opts.body,
         icon: "/africab-logo.png",
@@ -59,6 +60,7 @@ export async function showDeviceNotification(opts: DeviceNotificationOptions): P
         tag: opts.tag || `africab-${Date.now()}`,
         renotify: opts.renotify ?? true,
         requireInteraction: opts.requireInteraction ?? true,
+        silent: false,
         vibrate: opts.vibrate ?? [300, 120, 300, 120, 450],
         data: {
             url: opts.url || "/",

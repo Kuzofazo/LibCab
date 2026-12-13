@@ -94,6 +94,21 @@ describe("Admin & Driver Live Notification Popup & Sound System", () => {
         expect(body.events[1].details.driverName).toBe("John Paye");
     });
 
+    it("GET /api/admin/notifications clamps future client since timestamps to avoid hiding new rides", async () => {
+        vi.mocked(prisma.dispatcherLog.findMany).mockResolvedValue([]);
+        vi.mocked(prisma.ride.findMany).mockResolvedValue([]);
+
+        const futureClientSince = Date.now() + 3_600_000; // +1 hour client skew
+        const req = new Request(`http://localhost/api/admin/notifications?since=${futureClientSince}`);
+        const res = await adminNotificationsGet(req);
+        expect(res.status).toBe(200);
+
+        const rideFindCall = vi.mocked(prisma.ride.findMany).mock.calls[0]?.[0] as any;
+        const queriedSince: Date = rideFindCall?.where?.createdAt?.gt;
+        expect(queriedSince).toBeInstanceOf(Date);
+        expect(queriedSince.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+
     it("showDeviceNotification uses ServiceWorker showNotification first for phone & desktop compatibility", async () => {
         const showNotificationMock = vi.fn(async () => {});
         const origNotification = globalThis.Notification;
@@ -122,6 +137,7 @@ describe("Admin & Driver Live Notification Popup & Sound System", () => {
                 tag: "africab-ride-1",
                 requireInteraction: true,
                 renotify: true,
+                silent: false,
                 data: { url: "/driver", rideId: "ride-1" },
             })
         );
@@ -164,7 +180,16 @@ describe("Admin & Driver Live Notification Popup & Sound System", () => {
             createGain = fakeCtx.createGain;
         }
 
+        const origAudio = globalThis.Audio;
         const origAudioCtx = (globalThis as any).window?.AudioContext;
+        vi.stubGlobal("Audio", class MockAudio {
+            src = "";
+            preload = "";
+            volume = 1;
+            currentTime = 0;
+            pause = vi.fn();
+            play = vi.fn(() => undefined);
+        });
         if (!(globalThis as any).window) {
             vi.stubGlobal("window", { AudioContext: MockAudioContext });
         } else {
@@ -187,6 +212,7 @@ describe("Admin & Driver Live Notification Popup & Sound System", () => {
         vi.advanceTimersByTime(4500);
         expect(fakeCtx.createOscillator.mock.calls.length).toBe(afterStopCalls);
 
+        vi.stubGlobal("Audio", origAudio);
         if ((globalThis as any).window && origAudioCtx !== undefined) {
             (globalThis as any).window.AudioContext = origAudioCtx;
         }

@@ -24,6 +24,7 @@
  */
 
 import { useEffect, useRef, useCallback } from "react";
+import { initAudioAutoUnlock } from "@/lib/alertSound";
 
 const POLL_INTERVAL_MS = 15_000; // check every 15 seconds while active
 const RELOAD_DELAY_MS = 1_200;   // brief toast visibility before auto-reload
@@ -222,6 +223,7 @@ export default function AppUpdateWatcher() {
   }, [checkVersion]);
 
   useEffect(() => {
+    const unbindAudio = initAudioAutoUnlock();
     // Initial version fetch
     checkVersion();
     startPolling();
@@ -299,6 +301,7 @@ export default function AppUpdateWatcher() {
       if (swMessageHandler && "serviceWorker" in navigator) {
         navigator.serviceWorker.removeEventListener("message", swMessageHandler);
       }
+      unbindAudio();
       channelRef.current?.close();
     };
   }, [checkVersion, startPolling, scheduleReload]);

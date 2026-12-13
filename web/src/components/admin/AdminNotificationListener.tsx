@@ -18,12 +18,14 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import {
+    AlertSoundKind,
     initAudioAutoUnlock,
     isAlertAudioUnlocked,
     playAlertSound,
     startAlertRingLoop,
     stopAlertRingLoop,
     subscribeAlertAudioState,
+    subscribeAlertBlocked,
     unlockAlertAudio,
 } from "@/lib/alertSound";
 import {
@@ -75,6 +77,7 @@ export default function AdminNotificationListener() {
     const [isOpen, setIsOpen] = useState(false);
     const [soundEnabled, setSoundEnabled] = useState(true);
     const [audioUnlocked, setAudioUnlocked] = useState(false);
+    const [audioBlocked, setAudioBlocked] = useState<AlertSoundKind | null>(null);
     const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">("default");
     const soundEnabledRef = useRef(true);
     const processedIdsRef = useRef<Set<string>>(new Set());
@@ -115,11 +118,13 @@ export default function AdminNotificationListener() {
     useEffect(() => {
         const unbindUnlock = initAudioAutoUnlock();
         const unsubState = subscribeAlertAudioState((ok) => setAudioUnlocked(ok));
+        const unsubBlocked = subscribeAlertBlocked((kind) => setAudioBlocked(kind));
         setNotifPermission(getDeviceNotificationPermission());
         setAudioUnlocked(isAlertAudioUnlocked());
         return () => {
             unbindUnlock();
             unsubState();
+            unsubBlocked();
             stopAlertRingLoop(ringLoopRef.current);
             if (ringStopTimerRef.current) clearTimeout(ringStopTimerRef.current);
         };
@@ -345,13 +350,14 @@ export default function AdminNotificationListener() {
         } catch (e) { }
 
         // 2. Always poll /api/admin/notifications every 2.5s regardless of SSE state
-        // (Essential for Vercel serverless where SSE and POST requests run in separate instances)
-        let lastTimestamp = Date.now() - 10_000;
+        // Uses strictly SERVER timestamps to avoid client clock-skew missing new ride alerts
+        let serverSince: number | null = null;
 
         const pollNotifications = async () => {
             try {
                 const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-                const res = await fetch(`/api/admin/notifications?since=${lastTimestamp}&_t=${Date.now()}`, {
+                const sinceQuery = serverSince !== null ? `since=${serverSince}&` : "";
+                const res = await fetch(`/api/admin/notifications?${sinceQuery}_t=${Date.now()}`, {
                     cache: "no-store",
                     headers: {
                         "Cache-Control": "no-cache",
@@ -361,8 +367,7 @@ export default function AdminNotificationListener() {
                 if (res.ok) {
                     const result = await res.json();
                     if (result.timestamp) {
-                        // Small 1500ms overlap protects against in-flight timestamps; processedIdsRef deduplicates cleanly
-                        lastTimestamp = Math.max(lastTimestamp, Number(result.timestamp) - 1500);
+                        serverSince = Number(result.timestamp) - 2000;
                     }
                     if (Array.isArray(result.events)) {
                         result.events.forEach((ev: any) => {
@@ -842,6 +847,16 @@ export default function AdminNotificationListener() {
                         </div>
 
                         <p className="text-xs font-semibold text-slate-200 mb-3">{activeToast.message}</p>
+
+                        {audioBlocked && (
+                            <button
+                                type="button"
+                                onClick={handleEnableAlertsAndTest}
+                                className="w-full mb-3 py-2 px-3 bg-red-600 hover:bg-red-500 text-white rounded-xl font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-2 animate-pulse cursor-pointer"
+                            >
+                                <Volume2 size={14} /> Sound blocked by browser — Tap to Hear Alarm
+                            </button>
+                        )}
 
                         {(activeToast.details?.driverName || activeToast.details?.clientPhone || activeToast.details?.fare) && (
                             <div className="flex flex-wrap gap-1.5 mb-3">

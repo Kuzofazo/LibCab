@@ -15,10 +15,12 @@ export async function GET(req: Request) {
         const url = new URL(req.url);
         const sinceParam = url.searchParams.get("since");
         const parsedSince = sinceParam ? parseInt(sinceParam, 10) : NaN;
-        const oneHourAgo = Date.now() - 60 * 60 * 1000;
-        const defaultSince = Date.now() - 30_000;
+        const nowMs = Date.now();
+        const oneHourAgo = nowMs - 60 * 60 * 1000;
+        const defaultSince = nowMs - 90_000;
+        // Never allow client clock skew in the future to hide newly created server events
         const effectiveSinceMs = Number.isFinite(parsedSince)
-            ? Math.max(oneHourAgo, parsedSince)
+            ? Math.min(nowMs - 1000, Math.max(oneHourAgo, parsedSince))
             : defaultSince;
         const sinceDate = new Date(effectiveSinceMs);
 

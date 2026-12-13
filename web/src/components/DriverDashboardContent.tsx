@@ -46,12 +46,14 @@ import type { MapMarker } from "@/components/MapComponent";
 import { GpsFilter } from "@/lib/gpsFilter";
 import { buildSegmentedRoutes } from "@/lib/routing";
 import {
+    AlertSoundKind,
     initAudioAutoUnlock,
     isAlertAudioUnlocked,
     playAlertSound,
     startAlertRingLoop,
     stopAlertRingLoop,
     subscribeAlertAudioState,
+    subscribeAlertBlocked,
     unlockAlertAudio,
 } from "@/lib/alertSound";
 import {
@@ -184,6 +186,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
 
     const [pushPermission, setPushPermission] = useState<string>("default");
     const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
+    const [audioBlocked, setAudioBlocked] = useState<AlertSoundKind | null>(null);
     const [testingPush, setTestingPush] = useState(false);
     const ringLoopRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -495,6 +498,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         setAudioUnlocked(isAlertAudioUnlocked());
         const unbindUnlock = initAudioAutoUnlock();
         const unsubState = subscribeAlertAudioState((ok) => setAudioUnlocked(ok));
+        const unsubBlocked = subscribeAlertBlocked((kind) => setAudioBlocked(kind));
         try {
             const pendingRemark = localStorage.getItem("africab_pending_cancel_remark");
             if (pendingRemark) {
@@ -507,6 +511,7 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
         return () => {
             unbindUnlock();
             unsubState();
+            unsubBlocked();
             stopDriverRing();
         };
     }, [stopDriverRing]);
@@ -2343,6 +2348,15 @@ export default function DriverDashboardContent({ user }: DriverDashboardContentP
                                 </div>
 
                                 <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+                                    {(audioBlocked || !audioUnlocked) && (
+                                        <button
+                                            type="button"
+                                            onClick={handleTestNotification}
+                                            className="w-full py-2.5 px-4 bg-red-600 hover:bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md animate-pulse cursor-pointer"
+                                        >
+                                            <Volume2 size={15} /> Tap Here to Play Ride Ringtone
+                                        </button>
+                                    )}
                                     {/* 1. Customer Details Card */}
                                     <div className="flex items-center justify-between gap-3 p-4 bg-slate-50 rounded-2xl border border-slate-200">
                                         <div className="flex items-center gap-3 min-w-0">
